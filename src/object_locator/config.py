@@ -41,6 +41,7 @@ class DetectorConfig:
     validate_vlm_color: bool = True
     min_vlm_color_ratio: float = 0.02
     fallback_to_color_on_vlm_mismatch: bool = True
+    refine_vlm_with_sam: bool = False
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,7 @@ class GroundedSamConfig:
     min_box_area_px: int = 100
     max_box_area_ratio: float = 0.5
     min_mask_area_px: int = 100
+    cap_endpoint_rule: str = "dark_cap"
     cap_dark_threshold: int = 80
     cap_min_area_px: int = 20
 
@@ -67,6 +69,7 @@ class RealSenseConfig:
     width: int = 640
     height: int = 480
     fps: int = 30
+    visual_preset: int | None = None
     warmup_frames: int = 30
     frame_timeout_ms: int = 15000
     capture_retries: int = 3
@@ -160,6 +163,7 @@ def config_from_dict(raw: dict[str, Any]) -> AppConfig:
             fallback_to_color_on_vlm_mismatch=bool(
                 detector.get("fallback_to_color_on_vlm_mismatch", True)
             ),
+            refine_vlm_with_sam=bool(detector.get("refine_vlm_with_sam", False)),
         ),
         grounded_sam=GroundedSamConfig(
             grounding_model=str(
@@ -176,6 +180,7 @@ def config_from_dict(raw: dict[str, Any]) -> AppConfig:
             min_box_area_px=int(grounded_sam.get("min_box_area_px", 100)),
             max_box_area_ratio=float(grounded_sam.get("max_box_area_ratio", 0.5)),
             min_mask_area_px=int(grounded_sam.get("min_mask_area_px", 100)),
+            cap_endpoint_rule=str(grounded_sam.get("cap_endpoint_rule", "dark_cap")).lower(),
             cap_dark_threshold=int(grounded_sam.get("cap_dark_threshold", 80)),
             cap_min_area_px=int(grounded_sam.get("cap_min_area_px", 20)),
         ),
@@ -194,6 +199,7 @@ def config_from_dict(raw: dict[str, Any]) -> AppConfig:
             width=int(realsense.get("width", 640)),
             height=int(realsense.get("height", 480)),
             fps=int(realsense.get("fps", 30)),
+            visual_preset=_optional_int(realsense.get("visual_preset")),
             warmup_frames=int(realsense.get("warmup_frames", 30)),
             frame_timeout_ms=int(realsense.get("frame_timeout_ms", 15000)),
             capture_retries=int(realsense.get("capture_retries", 3)),
@@ -246,3 +252,9 @@ def _optional_str(value: Any) -> str | None:
         return None
     text = str(value).strip()
     return text or None
+
+
+def _optional_int(value: Any) -> int | None:
+    if value is None:
+        return None
+    return int(value)

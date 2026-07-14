@@ -1,10 +1,10 @@
 target:
-  name: "leftmost sample bottle"
-  description: "There are several sample bottles scattered on the tabletop. Each sample bottle has a black cap/head and a transparent body. Select the leftmost sample bottle in the image by the full bottle bounding box. Return a tight box around the whole selected bottle. For orientation, head_px is the center of the black cap/head and tail_px is the opposite transparent body end; the pointing direction is tail_px -> head_px."
+  name: "test tube"
+  description: "Find the most relevant visible test tube on the tabletop. Return a tight box around only the visible pixels of the whole test tube; do not include the rack, hand, robot arm, shadows, labels, cables, or surrounding table. If there are multiple test tubes, select the clearest isolated test tube unless the command target says leftmost/rightmost/topmost/bottommost. For orientation, head_px is the open rim or capped end if visible, and tail_px is the opposite rounded closed end; the pointing direction is tail_px -> head_px."
 
 detector:
   # auto: use local color detection for colored targets such as "red cube";
-  # otherwise use VLM. Use "vlm" for arbitrary objects, "color" to force HSV color detection.
+  # otherwise use VLM. Use "grounded_sam" for local Grounding DINO detection.
   mode: "grounded_sam"
   color: "auto"
   min_area_px: 150
@@ -18,16 +18,16 @@ detector:
   fallback_to_color_on_vlm_mismatch: true
 
 grounded_sam:
-  # Grounding DINO finds all matching bottles; local code selects the leftmost box.
+  # Grounding DINO finds matching test tubes; local code selects by DINO score.
   grounding_model: "IDEA-Research/grounding-dino-tiny"
-  text_prompt: "sample bottle"
-  selection: "leftmost"
+  text_prompt: "test tube"
+  selection: "score"
   box_threshold: 0.25
   text_threshold: 0.25
   device: "auto"
 
-  # SAM refines the selected DINO box into a mask. The mask principal axis plus
-  # the black cap region gives the bottle pointing direction tail -> head.
+  # Keep SAM disabled for DINO-only bbox detection. Set true if you want mask
+  # refinement after DINO selects a test tube.
   sam_model: "facebook/sam-vit-base"
   use_sam: true
   refine_bbox_with_mask: true
@@ -52,12 +52,13 @@ openrouter:
 realsense:
   # Leave null when only one RealSense is connected. Set to a camera serial
   # string when multiple cameras are connected, e.g. "123456789012".
-  serial_number: 344322074412
-  # Highest common color/depth profile used by this project on D435i.
-  # If frames time out, switch back to 848x480@30 to reduce USB bandwidth.
-  width: 1280
-  height: 720
+  serial_number: 348522072761
+  # Stable profile verified on this machine.
+  # Increase only after confirming the device supports the color+depth pair.
+  width: 640
+  height: 480
   fps: 30
+  visual_preset: 4
   warmup_frames: 30
   frame_timeout_ms: 20000
   capture_retries: 5
@@ -68,9 +69,9 @@ realsense:
 
 depth:
   strategy: "median"      # median, foreground, or center
-  # Use "tail" to locate the transparent body end. Use "head" for the black cap,
-  # "bbox" for whole-object bbox center, or "auto" to prefer head when available.
-  position_anchor: "tail" # auto, bbox, head, or tail
+  # Use "bbox" to estimate the 3D position from the DINO-returned test tube box.
+  # Use "head" or "tail" only when you specifically need an endpoint keypoint.
+  position_anchor: "bbox" # auto, bbox, head, or tail
   anchor_radius_px: 12
   inner_ratio: 0.7
   min_depth_m: 0.05
@@ -83,11 +84,11 @@ depth:
   expand_steps: 3
 
 calibration:
-  # Set true after replacing calibration/extrinsics.yaml with real extrinsics.
-  # Output then includes position_base in the robot base frame.
-  enabled: false
+  # Set true only after calibration/base_T_flange.yaml is updated with the
+  # current right_tcp pose in the robot base frame.
+  enabled: true
   # head: static head camera, using base_T_camera.
-  # wrist: wrist camera, using base_T_flange * flange_T_camera.
+  # wrist: right wrist camera, using base_T_flange * flange_T_camera.
   active_camera: "head"
   file: "calibration/extrinsics.yaml"
 

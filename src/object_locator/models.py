@@ -179,6 +179,7 @@ class OrientationEstimate:
     head_m: tuple[float, float, float] | None
     tail_m: tuple[float, float, float] | None
     vector_3d: tuple[float, float, float] | None
+    tail_to_head_points_m: dict[str, tuple[float, float, float]] | None
     head_sample_count: int
     tail_sample_count: int
 
@@ -193,6 +194,7 @@ class OrientationEstimate:
             "head_m": _tuple3_to_dict(self.head_m),
             "tail_m": _tuple3_to_dict(self.tail_m),
             "vector_3d": _tuple3_to_dict(self.vector_3d),
+            "tail_to_head_points_m": _tuple3_mapping_to_dict(self.tail_to_head_points_m),
             "head_sample_count": self.head_sample_count,
             "tail_sample_count": self.tail_sample_count,
             "definition": "tail_px -> head_px; for sample bottles, this points toward the black cap/head",
@@ -222,3 +224,11 @@ def _tuple3_to_dict(value: tuple[float, float, float] | None) -> dict[str, float
     if value is None:
         return None
     return {"x": value[0], "y": value[1], "z": value[2]}
+
+
+def _tuple3_mapping_to_dict(
+    value: dict[str, tuple[float, float, float]] | None,
+) -> dict[str, dict[str, float]] | None:
+    if value is None:
+        return None
+    return {key: _tuple3_to_dict(point) for key, point in value.items()}

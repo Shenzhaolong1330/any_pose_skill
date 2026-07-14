@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 from datetime import datetime
 import json
 import os
@@ -20,14 +21,17 @@ from .geometry import (
     DepthEstimatorConfig,
     DepthEstimationError,
     OrientationEstimatorConfig,
+    TAIL_TO_HEAD_POINT_RATIOS,
+    estimate_bbox_corner_points,
     estimate_orientation,
+    estimate_position_from_bbox_corners,
     estimate_position_from_depth,
 )
 from .grounded_sam_detector import GroundedSamConfig, GroundedSamDetector
 from .models import BoundingBox
 from .openrouter_vlm import OpenRouterError, OpenRouterVLMClient
 from .realsense_camera import RealSenseCamera, list_realsense_devices
-from .transforms import position_base_from_calibration
+from .transforms import points_base_from_calibration, position_base_from_calibration
 from .visualization import draw_debug_panel, draw_depth_detection, draw_detection
 
 
@@ -60,6 +64,7 @@ def locate_once(runtime: dict) -> dict:
         height=runtime["height"],
         fps=runtime["fps"],
         serial_number=runtime["serial_number"],
+        visual_preset=runtime["visual_preset"],
         reset_on_start=runtime["reset_on_start"],
         reset_wait_s=runtime["reset_wait_s"],
     ) as camera:
@@ -69,6 +74,7 @@ def locate_once(runtime: dict) -> dict:
             retries=runtime["capture_retries"],
         )
 
+    _write_capture_ready_file(runtime.get("capture_ready_file"), frame.timestamp_ms)
     detection = _detect_object(frame.color_bgr, runtime)
     if not detection.found:
         result = {
@@ -93,11 +99,13 @@ def locate_once(runtime: dict) -> dict:
         strategy=runtime["depth_strategy"],
     )
     position_box, position_anchor = _position_box_for_detection(detection, runtime)
-    position = estimate_position_from_depth(
+    position, position_anchor = _estimate_position_for_anchor(
         frame.depth_m,
         frame.intrinsics,
         position_box,
         depth_config,
+        position_anchor,
+        runtime["anchor_radius_px"],
     )
     orientation = estimate_orientation(
         frame.depth_m,
@@ -108,6 +116,14 @@ def locate_once(runtime: dict) -> dict:
             max_depth_m=runtime["max_depth_m"],
         ),
     )
+    bbox_center_position = _bbox_center_position(
+        frame.depth_m,
+        frame.intrinsics,
+        detection,
+        depth_config,
+        position,
+        position_anchor,
+    )
     position_base = position_base_from_calibration(
         position,
         enabled=runtime["calibration_enabled"],
@@ -115,6 +131,25 @@ def locate_once(runtime: dict) -> dict:
         active_camera=runtime["calibration_active_camera"],
         config_path=runtime["config"],
         position_anchor=position_anchor,
+    )
+    points_base = points_base_from_calibration(
+        {
+            "bbox_center": _position_xyz(bbox_center_position),
+            "head": orientation.head_m if orientation else None,
+            "tail": orientation.tail_m if orientation else None,
+            **_tail_to_head_points(orientation),
+            **_bbox_corner_points(
+                frame.depth_m,
+                frame.intrinsics,
+                detection.bbox,
+                depth_config,
+                runtime["anchor_radius_px"],
+            ),
+        },
+        enabled=runtime["calibration_enabled"],
+        calibration_file=runtime["calibration_file"],
+        active_camera=runtime["calibration_active_camera"],
+        config_path=runtime["config"],
     )
     debug_outputs = _maybe_save_debug(
         runtime, frame.color_bgr, frame.depth_m, detection, position, orientation
@@ -135,6 +170,7 @@ def locate_once(runtime: dict) -> dict:
         "position": position.to_dict(),
         "position_anchor": position_anchor,
         "position_base": position_base,
+        "points_base": points_base,
         "orientation": orientation.to_dict() if orientation else None,
         "debug_outputs": debug_outputs,
         "intrinsics": frame.intrinsics.to_dict(),
@@ -144,6 +180,7 @@ def locate_once(runtime: dict) -> dict:
             "width": runtime["width"],
             "height": runtime["height"],
             "fps": runtime["fps"],
+            "visual_preset": runtime["visual_preset"],
             "reset_on_start": runtime["reset_on_start"],
             "reset_wait_s": runtime["reset_wait_s"],
         },
@@ -156,6 +193,27 @@ def locate_once(runtime: dict) -> dict:
         },
         "_runtime": _runtime_metadata(runtime),
     }
+
+
+def _write_capture_ready_file(path_value: str | None, timestamp_ms: float) -> None:
+    """Atomically signal that the camera frame is fixed and the device is closed."""
+    if not path_value:
+        return
+    path = Path(path_value).expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(
+        json.dumps(
+            {
+                "capture_ready": True,
+                "camera_timestamp_ms": float(timestamp_ms),
+                "pid": os.getpid(),
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    os.replace(temporary, path)
 
 
 def _parse_args() -> argparse.Namespace:
@@ -188,9 +246,17 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--width", type=int)
     parser.add_argument("--height", type=int)
     parser.add_argument("--fps", type=int)
+    parser.add_argument("--visual-preset", type=int)
     parser.add_argument("--warmup-frames", type=int)
     parser.add_argument("--frame-timeout-ms", type=int)
     parser.add_argument("--capture-retries", type=int)
+    parser.add_argument(
+        "--capture-ready-file",
+        help=(
+            "Optional synchronization file written atomically after RGB/depth capture "
+            "finishes and the RealSense pipeline is closed, before detector inference."
+        ),
+    )
     parser.add_argument(
         "--reset-realsense",
         action=argparse.BooleanOptionalAction,
@@ -283,6 +349,7 @@ def _merge_args_with_config(args: argparse.Namespace, config) -> dict:
         "validate_vlm_color": config.detector.validate_vlm_color,
         "min_vlm_color_ratio": config.detector.min_vlm_color_ratio,
         "fallback_to_color_on_vlm_mismatch": config.detector.fallback_to_color_on_vlm_mismatch,
+        "refine_vlm_with_sam": config.detector.refine_vlm_with_sam,
         "grounding_model": config.grounded_sam.grounding_model,
         "sam_model": config.grounded_sam.sam_model,
         "grounded_sam_text_prompt": config.grounded_sam.text_prompt,
@@ -295,6 +362,7 @@ def _merge_args_with_config(args: argparse.Namespace, config) -> dict:
         "grounded_sam_min_box_area_px": config.grounded_sam.min_box_area_px,
         "grounded_sam_max_box_area_ratio": config.grounded_sam.max_box_area_ratio,
         "grounded_sam_min_mask_area_px": config.grounded_sam.min_mask_area_px,
+        "grounded_sam_cap_endpoint_rule": config.grounded_sam.cap_endpoint_rule,
         "grounded_sam_cap_dark_threshold": config.grounded_sam.cap_dark_threshold,
         "grounded_sam_cap_min_area_px": config.grounded_sam.cap_min_area_px,
         "model": model or DEFAULT_MODEL,
@@ -302,9 +370,11 @@ def _merge_args_with_config(args: argparse.Namespace, config) -> dict:
         "width": _coalesce(args.width, config.realsense.width),
         "height": _coalesce(args.height, config.realsense.height),
         "fps": _coalesce(args.fps, config.realsense.fps),
+        "visual_preset": _coalesce(args.visual_preset, config.realsense.visual_preset),
         "warmup_frames": _coalesce(args.warmup_frames, config.realsense.warmup_frames),
         "frame_timeout_ms": _coalesce(args.frame_timeout_ms, config.realsense.frame_timeout_ms),
         "capture_retries": _coalesce(args.capture_retries, config.realsense.capture_retries),
+        "capture_ready_file": args.capture_ready_file,
         "reset_on_start": (
             config.realsense.reset_on_start
             if args.reset_realsense is None
@@ -366,8 +436,10 @@ def _merge_args_with_config(args: argparse.Namespace, config) -> dict:
     }
     if runtime["depth_strategy"] not in {"median", "foreground", "center"}:
         raise ValueError("depth.strategy must be one of: median, foreground, center")
-    if runtime["position_anchor"] not in {"auto", "bbox", "head", "tail"}:
-        raise ValueError("depth.position_anchor must be one of: auto, bbox, head, tail")
+    if runtime["position_anchor"] not in {"auto", "bbox", "bbox_corners", "head", "tail"}:
+        raise ValueError("depth.position_anchor must be one of: auto, bbox, bbox_corners, head, tail")
+    if runtime["grounded_sam_cap_endpoint_rule"] not in {"dark_cap", "topmost"}:
+        raise ValueError("grounded_sam.cap_endpoint_rule must be one of: dark_cap, topmost")
     if runtime["detector_mode"] not in {"auto", "color", "vlm", "grounded_sam"}:
         raise ValueError("detector.mode must be one of: auto, color, vlm, grounded_sam")
     if not runtime["target"]:
@@ -396,6 +468,7 @@ def _runtime_metadata(runtime: dict) -> dict:
         "run_id": runtime["run_id"],
         "frame_timeout_ms": runtime["frame_timeout_ms"],
         "capture_retries": runtime["capture_retries"],
+        "visual_preset": runtime["visual_preset"],
         "reset_on_start": runtime["reset_on_start"],
         "reset_wait_s": runtime["reset_wait_s"],
         "calibration_enabled": runtime["calibration_enabled"],
@@ -440,6 +513,11 @@ def _format_result(result: dict) -> str:
         )
     elif position_base and position_base.get("enabled"):
         output += f"\nPosition in base frame: unavailable ({position_base.get('reason')})"
+    points_base = result.get("points_base")
+    if points_base and points_base.get("available"):
+        output += _format_base_points(points_base)
+    elif points_base and points_base.get("enabled"):
+        output += f"\nBase-frame points: unavailable ({points_base.get('reason')})"
     if orientation:
         output += (
             f"\nOrientation tail->head: angle={orientation['angle_deg_image']:.1f} deg "
@@ -456,10 +534,130 @@ def _format_result(result: dict) -> str:
     return output
 
 
+def _format_base_points(points_base: dict, *, prefix: str = "\n") -> str:
+    output = ""
+    labels = (
+        ("BBox center", "bbox_center"),
+        ("Head", "head"),
+        ("Tail", "tail"),
+        ("Tail->head 1/4", "tail_to_head_1_4"),
+        ("Tail->head 1/5", "tail_to_head_1_5"),
+        ("Tail->head 1/3", "tail_to_head_1_3"),
+        ("BBox x1,y1", "bbox_x1_y1"),
+        ("BBox x2,y1", "bbox_x2_y1"),
+        ("BBox x1,y2", "bbox_x1_y2"),
+        ("BBox x2,y2", "bbox_x2_y2"),
+    )
+    for label, key in labels:
+        point = points_base.get(key)
+        if point is None:
+            output += f"{prefix}{label} in base frame: unavailable"
+            continue
+        output += f"{prefix}{label}:"
+        for frame_name in ("base", "baseright", "baseleft", "source"):
+            frame_point = point.get(frame_name)
+            if frame_point is None:
+                continue
+            output += (
+                f"{prefix}  {frame_name}: x={frame_point['x_m']:.3f} m, "
+                f"y={frame_point['y_m']:.3f} m, z={frame_point['z_m']:.3f} m"
+            )
+    return output
+
+
+def _bbox_center_position(depth_m, intrinsics, detection, depth_config, position, position_anchor):
+    bbox_center_u, bbox_center_v = detection.bbox.center
+    if (
+        position_anchor == "bbox"
+        and abs(position.u_px - bbox_center_u) < 1e-6
+        and abs(position.v_px - bbox_center_v) < 1e-6
+    ):
+        return position
+    try:
+        return estimate_position_from_depth(
+            depth_m,
+            intrinsics,
+            detection.bbox,
+            replace(depth_config, strategy="median"),
+        )
+    except DepthEstimationError:
+        return None
+
+
+def _position_xyz(position) -> tuple[float, float, float] | None:
+    if position is None:
+        return None
+    return position.x_m, position.y_m, position.z_m
+
+
+def _tail_to_head_points(orientation) -> dict[str, tuple[float, float, float] | None]:
+    if orientation is None or orientation.tail_to_head_points_m is None:
+        return {name: None for name, _ in TAIL_TO_HEAD_POINT_RATIOS}
+    return {
+        name: orientation.tail_to_head_points_m.get(name)
+        for name, _ in TAIL_TO_HEAD_POINT_RATIOS
+    }
+
+
+def _bbox_corner_points(
+    depth_m,
+    intrinsics,
+    bbox,
+    depth_config,
+    corner_radius_px,
+) -> dict[str, tuple[float, float, float] | None]:
+    names = ("bbox_x1_y1", "bbox_x2_y1", "bbox_x1_y2", "bbox_x2_y2")
+    try:
+        return estimate_bbox_corner_points(
+            depth_m,
+            intrinsics,
+            bbox,
+            depth_config,
+            corner_radius_px=corner_radius_px,
+        )
+    except DepthEstimationError:
+        return {name: None for name in names}
+
+
+def _estimate_position_for_anchor(
+    depth_m,
+    intrinsics,
+    position_box,
+    depth_config,
+    position_anchor,
+    anchor_radius_px,
+):
+    if position_anchor == "bbox_corners":
+        try:
+            return (
+                estimate_position_from_bbox_corners(
+                    depth_m,
+                    intrinsics,
+                    position_box,
+                    depth_config,
+                    corner_radius_px=anchor_radius_px,
+                ),
+                "bbox_corners",
+            )
+        except DepthEstimationError:
+            return (
+                estimate_position_from_depth(
+                    depth_m,
+                    intrinsics,
+                    position_box,
+                    replace(depth_config, strategy="median"),
+                ),
+                "bbox_corners_fallback_bbox",
+            )
+    return estimate_position_from_depth(depth_m, intrinsics, position_box, depth_config), position_anchor
+
+
 def _position_box_for_detection(detection, runtime: dict) -> tuple[BoundingBox, str]:
     anchor = runtime["position_anchor"]
     if anchor == "auto":
         anchor = "head" if detection.head_px is not None else "bbox"
+    if anchor == "bbox_corners":
+        return detection.bbox, "bbox_corners"
     if anchor == "head" and detection.head_px is not None:
         return _point_anchor_box(detection.head_px, runtime["anchor_radius_px"]), "head"
     if anchor == "tail" and detection.tail_px is not None:
@@ -515,6 +713,7 @@ def _detect_object(color_bgr, runtime: dict):
                 min_box_area_px=runtime["grounded_sam_min_box_area_px"],
                 max_box_area_ratio=runtime["grounded_sam_max_box_area_ratio"],
                 min_mask_area_px=runtime["grounded_sam_min_mask_area_px"],
+                cap_endpoint_rule=runtime["grounded_sam_cap_endpoint_rule"],
                 cap_dark_threshold=runtime["grounded_sam_cap_dark_threshold"],
                 cap_min_area_px=runtime["grounded_sam_cap_min_area_px"],
             )
@@ -537,7 +736,33 @@ def _detect_object(color_bgr, runtime: dict):
         retry_without_json_schema=runtime["retry_without_json_schema"],
         raw_response_path=runtime["vlm_response"],
     )
-    return _validate_or_replace_vlm_detection(color_bgr, runtime, vlm_detection)
+    detection = _validate_or_replace_vlm_detection(color_bgr, runtime, vlm_detection)
+    if runtime["refine_vlm_with_sam"] and detection.found:
+        return _refine_vlm_detection_with_sam(color_bgr, runtime, detection)
+    return detection
+
+
+def _refine_vlm_detection_with_sam(color_bgr, runtime: dict, detection):
+    detector = GroundedSamDetector(
+        GroundedSamConfig(
+            grounding_model=runtime["grounding_model"],
+            sam_model=runtime["sam_model"],
+            text_prompt=runtime["grounded_sam_text_prompt"],
+            selection=runtime["grounded_sam_selection"],
+            box_threshold=runtime["grounded_sam_box_threshold"],
+            text_threshold=runtime["grounded_sam_text_threshold"],
+            device=runtime["grounded_sam_device"],
+            use_sam=True,
+            refine_bbox_with_mask=runtime["grounded_sam_refine_bbox_with_mask"],
+            min_box_area_px=runtime["grounded_sam_min_box_area_px"],
+            max_box_area_ratio=runtime["grounded_sam_max_box_area_ratio"],
+            min_mask_area_px=runtime["grounded_sam_min_mask_area_px"],
+            cap_endpoint_rule=runtime["grounded_sam_cap_endpoint_rule"],
+            cap_dark_threshold=runtime["grounded_sam_cap_dark_threshold"],
+            cap_min_area_px=runtime["grounded_sam_cap_min_area_px"],
+        )
+    )
+    return detector.refine_detection_with_sam(color_bgr, detection)
 
 
 def _validate_or_replace_vlm_detection(color_bgr, runtime: dict, vlm_detection):

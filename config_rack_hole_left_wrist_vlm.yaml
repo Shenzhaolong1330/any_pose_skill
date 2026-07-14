@@ -1,0 +1,85 @@
+target:
+  name: "black test tube rack hole"
+  description: "From the left wrist camera view, find one visible circular hole or opening on the black test tube rack. Return a tight square bounding box around a single hole. Do not select the whole rack, a tube, bottle, gripper, robot arm, cable, table, label, shadow, or background."
+
+detector:
+  mode: "vlm"
+  color: "auto"
+  min_area_px: 150
+  max_area_ratio: 0.2
+  min_saturation: 60
+  min_value: 40
+  morph_kernel: 5
+  validate_vlm_color: false
+  min_vlm_color_ratio: 0.02
+  fallback_to_color_on_vlm_mismatch: true
+  refine_vlm_with_sam: true
+
+grounded_sam:
+  grounding_model: "IDEA-Research/grounding-dino-tiny"
+  text_prompt: "one circular hole or opening on a black test tube rack"
+  selection: "score"
+  box_threshold: 0.12
+  text_threshold: 0.12
+  device: "auto"
+
+  sam_model: "facebook/sam-vit-base"
+  use_sam: true
+  refine_bbox_with_mask: true
+  min_box_area_px: 20
+  max_box_area_ratio: 0.08
+  min_mask_area_px: 20
+  cap_endpoint_rule: "topmost"
+  cap_dark_threshold: 80
+  cap_min_area_px: 10
+
+openrouter:
+  # Good default for quick bbox JSON on RGB frames. For higher quality, try:
+  # google/gemini-3.1-flash-image or anthropic/claude-sonnet-4.
+  model: "google/gemini-3.5-flash"
+  timeout_s: 60.0
+  temperature: 0.0
+  jpeg_quality: 90
+  max_tokens: 1024
+  use_json_schema: true
+  require_parameters: true
+  retry_without_json_schema: true
+
+realsense:
+  serial_number: 347622074336
+  width: 640
+  height: 480
+  fps: 30
+  visual_preset: 4
+  warmup_frames: 30
+  frame_timeout_ms: 20000
+  capture_retries: 5
+  reset_on_start: false
+  reset_wait_s: 5.0
+
+depth:
+  strategy: "median"
+  position_anchor: "bbox_corners"
+  anchor_radius_px: 6
+  inner_ratio: 0.65
+  min_depth_m: 0.05
+  max_depth_m: 6.0
+  min_samples: 8
+  fallback_min_samples: 3
+  max_expand_ratio: 2.5
+  expand_steps: 4
+
+calibration:
+  enabled: true
+  active_camera: "left_wrist"
+  file: "calibration/extrinsics.yaml"
+
+output:
+  json: true
+  result_json: "runs/results/{run_id}.json"
+  history_dir: "runs/history"
+  debug_image: "runs/latest_left_wrist_hole_panel.jpg"
+  debug_rgb_image: "runs/latest_left_wrist_hole_rgb.jpg"
+  debug_depth_image: "runs/latest_left_wrist_hole_depth.jpg"
+  vlm_response: "runs/latest_left_wrist_hole_vlm_response.json"
+  save_depth: null

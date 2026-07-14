@@ -7,13 +7,15 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from object_locator.grounded_sam_detector import (  # noqa: E402
+    GroundedSamConfig,
+    GroundedSamDetector,
     bbox_from_mask,
     build_grounding_dino_inputs,
     choose_sam_mask,
     estimate_sample_bottle_keypoints,
     select_candidate,
 )
-from object_locator.models import BoundingBox  # noqa: E402
+from object_locator.models import BoundingBox, DetectionResult, PixelPoint  # noqa: E402
 
 
 class GroundedSamDetectorTests(unittest.TestCase):
@@ -88,6 +90,79 @@ class GroundedSamDetectorTests(unittest.TestCase):
         self.assertGreater(head.x, tail.x)
         self.assertGreater(head.x, 105)
         self.assertLess(tail.x, 55)
+
+    def test_estimates_topmost_keypoint_from_vertical_mask(self):
+        image = np.full((120, 100, 3), 220, dtype=np.uint8)
+        mask = np.zeros((120, 100), dtype=bool)
+        mask[15:95, 45:55] = True
+
+        head, tail = estimate_sample_bottle_keypoints(
+            image,
+            mask,
+            BoundingBox(45, 15, 55, 95),
+            cap_endpoint_rule="topmost",
+            cap_dark_threshold=50,
+            cap_min_area_px=10,
+        )
+
+        self.assertIsNotNone(head)
+        self.assertIsNotNone(tail)
+        self.assertLess(head.y, tail.y)
+        self.assertAlmostEqual(head.x, tail.x, delta=1.0)
+
+    def test_estimates_topmost_keypoint_from_tilted_mask(self):
+        image = np.full((120, 120, 3), 220, dtype=np.uint8)
+        mask = np.zeros((120, 120), dtype=bool)
+        for offset in range(70):
+            y = 20 + offset
+            x = 35 + offset // 2
+            mask[y - 2 : y + 3, x - 3 : x + 4] = True
+
+        head, tail = estimate_sample_bottle_keypoints(
+            image,
+            mask,
+            BoundingBox(30, 15, 75, 95),
+            cap_endpoint_rule="topmost",
+            cap_dark_threshold=50,
+            cap_min_area_px=10,
+        )
+
+        self.assertIsNotNone(head)
+        self.assertIsNotNone(tail)
+        self.assertLess(head.y, tail.y)
+        self.assertLess(head.x, tail.x)
+
+    def test_refines_vlm_bbox_with_sam_mask_and_replaces_vlm_tail(self):
+        image = np.full((80, 160, 3), 220, dtype=np.uint8)
+        mask = np.zeros((80, 160), dtype=bool)
+        mask[35:45, 40:120] = True
+        image[35:45, 105:120] = 10
+        detector = GroundedSamDetector(
+            GroundedSamConfig(
+                min_mask_area_px=10,
+                cap_dark_threshold=50,
+                cap_min_area_px=10,
+            )
+        )
+        detector._bgr_to_pil = lambda _image: object()
+        detector._segment_with_sam = lambda _pil, _bbox: (mask, 0.9)
+        vlm_detection = DetectionResult(
+            found=True,
+            label="test tube",
+            confidence=0.8,
+            bbox=BoundingBox(35, 30, 125, 50),
+            source="vlm",
+            head_px=PixelPoint(1, 1),
+            tail_px=PixelPoint(2, 2),
+        )
+
+        refined = detector.refine_detection_with_sam(image, vlm_detection)
+
+        self.assertEqual(refined.source, "vlm+sam")
+        self.assertGreater(refined.head_px.x, 105)
+        self.assertLess(refined.tail_px.x, 55)
+        self.assertNotEqual(refined.tail_px, vlm_detection.tail_px)
+        self.assertEqual(refined.bbox, BoundingBox(40.0, 35.0, 120.0, 45.0))
 
 
 if __name__ == "__main__":

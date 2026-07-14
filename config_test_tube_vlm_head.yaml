@@ -1,0 +1,106 @@
+target:
+  name: "test tube"
+  description: "Find the most relevant visible test tube on the tabletop. Return a tight box around only the visible pixels of the whole test tube; do not include the rack, hand, robot arm, shadows, labels, cables, or surrounding table. If there are multiple test tubes, select the clearest isolated test tube unless the command target says leftmost/rightmost/topmost/bottommost. For orientation, head_px is the open rim or capped end if visible, and tail_px is the opposite rounded closed end; the pointing direction is tail_px -> head_px."
+
+detector:
+  # auto: use local color detection for colored targets such as "red cube";
+  # otherwise use VLM. Use "grounded_sam" for local Grounding DINO detection.
+  mode: "vlm"
+  color: "auto"
+  min_area_px: 150
+  max_area_ratio: 0.2
+  min_saturation: 60
+  min_value: 40
+  morph_kernel: 5
+  # For transparent sample bottles, do not use simple color validation.
+  validate_vlm_color: false
+  min_vlm_color_ratio: 0.02
+  fallback_to_color_on_vlm_mismatch: true
+  refine_vlm_with_sam: true
+
+grounded_sam:
+  # Grounding DINO finds matching test tubes; local code selects by DINO score.
+  grounding_model: "IDEA-Research/grounding-dino-tiny"
+  text_prompt: "test tube"
+  selection: "score"
+  box_threshold: 0.25
+  text_threshold: 0.25
+  device: "auto"
+
+  # Refine the VLM box with SAM and derive tube endpoints from the mask.
+  sam_model: "facebook/sam-vit-base"
+  use_sam: true
+  refine_bbox_with_mask: true
+  min_box_area_px: 100
+  max_box_area_ratio: 0.5
+  min_mask_area_px: 100
+  cap_dark_threshold: 80
+  cap_min_area_px: 20
+
+openrouter:
+  # Good default for quick bbox JSON on RGB frames. For higher quality, try:
+  # google/gemini-3.1-flash-image or anthropic/claude-sonnet-4.
+  model: "google/gemini-3.5-flash"
+  timeout_s: 60.0
+  temperature: 0.0
+  jpeg_quality: 90
+  max_tokens: 1024
+  use_json_schema: true
+  require_parameters: true
+  retry_without_json_schema: true
+
+realsense:
+  # Leave null when only one RealSense is connected. Set to a camera serial
+  # string when multiple cameras are connected, e.g. "123456789012".
+  serial_number: 348522072761
+  # Stable profile verified on this machine.
+  # Increase only after confirming the device supports the color+depth pair.
+  width: 640
+  height: 480
+  fps: 30
+  visual_preset: 4
+  warmup_frames: 30
+  frame_timeout_ms: 20000
+  capture_retries: 5
+  # Set true, or run with --reset-realsense, when the camera was left in a bad
+  # USB/firmware state after a killed process or another app held the stream.
+  reset_on_start: false
+  reset_wait_s: 5.0
+
+depth:
+  strategy: "median"      # median, foreground, or center
+  # Use "bbox" to estimate the 3D position from the DINO-returned test tube box.
+  # Use "head" or "tail" only when you specifically need an endpoint keypoint.
+  position_anchor: "bbox" # auto, bbox, head, or tail
+  anchor_radius_px: 12
+  inner_ratio: 0.7
+  min_depth_m: 0.05
+  max_depth_m: 6.0
+  min_samples: 50
+  # D435i depth can be sparse on tiny objects. If the tight bbox has only a few
+  # valid pixels, use them instead of failing, and optionally search nearby.
+  fallback_min_samples: 5
+  max_expand_ratio: 2.5
+  expand_steps: 3
+
+calibration:
+  # Set true only after calibration/base_T_flange.yaml is updated with the
+  # current right_tcp pose in the robot base frame.
+  enabled: true
+  # head: static head camera, using base_T_camera.
+  # wrist: right wrist camera, using base_T_flange * flange_T_camera.
+  active_camera: "head"
+  file: "calibration/extrinsics.yaml"
+
+output:
+  json: true
+  # Final JSON result for each run. The {run_id} template prevents overwriting.
+  result_json: "runs/results/{run_id}.json"
+  # Every run is archived under runs/history/<run_id>/ so repeated z tests do
+  # not overwrite previous measurements. Set to null or "" to disable.
+  history_dir: "runs/history"
+  debug_image: "runs/latest_panel.jpg"
+  debug_rgb_image: "runs/latest_rgb.jpg"
+  debug_depth_image: "runs/latest_depth.jpg"
+  vlm_response: "runs/latest_vlm_response.json"
+  save_depth: null

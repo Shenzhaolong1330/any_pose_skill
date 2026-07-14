@@ -23,6 +23,7 @@ class GroundedSamConfig:
     min_box_area_px: int = 100
     max_box_area_ratio: float = 0.5
     min_mask_area_px: int = 100
+    cap_endpoint_rule: str = "dark_cap"
     cap_dark_threshold: int = 80
     cap_min_area_px: int = 20
 
@@ -86,13 +87,17 @@ class GroundedSamDetector:
                 image_bgr,
                 mask,
                 bbox,
+                cap_endpoint_rule=self.config.cap_endpoint_rule,
                 cap_dark_threshold=self.config.cap_dark_threshold,
                 cap_min_area_px=self.config.cap_min_area_px,
             )
             if head_px and tail_px:
-                notes.append("orientation estimated from SAM mask principal axis and dark cap")
+                notes.append(
+                    "orientation estimated from SAM mask principal axis "
+                    f"and {self.config.cap_endpoint_rule} cap rule"
+                )
             else:
-                notes.append("orientation unavailable: black cap or mask axis was not reliable")
+                notes.append("orientation unavailable: cap endpoint rule or mask axis was not reliable")
 
         confidence = candidate.score
         if sam_score is not None:
@@ -105,6 +110,66 @@ class GroundedSamDetector:
             bbox=bbox,
             notes="; ".join(notes),
             source="grounded_sam",
+            head_px=head_px,
+            tail_px=tail_px,
+            mask=mask,
+        )
+
+    def refine_detection_with_sam(
+        self,
+        image_bgr: np.ndarray,
+        detection: DetectionResult,
+    ) -> DetectionResult:
+        if not detection.found:
+            return detection
+
+        pil_image = self._bgr_to_pil(image_bgr)
+        notes = [detection.notes] if detection.notes else []
+        notes.append("VLM bbox segmented by SAM for local head/tail estimation")
+        mask = None
+        sam_score = None
+        try:
+            mask, sam_score = self._segment_with_sam(pil_image, detection.bbox)
+            if mask is not None:
+                notes.append(f"SAM mask area={int(mask.sum())} px")
+        except Exception as exc:  # pragma: no cover - depends on optional model runtime
+            notes.append(f"SAM failed, using VLM bbox without VLM endpoints: {exc}")
+
+        bbox = detection.bbox
+        head_px = None
+        tail_px = None
+        if mask is not None and int(mask.sum()) >= self.config.min_mask_area_px:
+            if self.config.refine_bbox_with_mask:
+                mask_bbox = bbox_from_mask(mask)
+                if mask_bbox is not None:
+                    bbox = mask_bbox
+            head_px, tail_px = estimate_sample_bottle_keypoints(
+                image_bgr,
+                mask,
+                bbox,
+                cap_endpoint_rule=self.config.cap_endpoint_rule,
+                cap_dark_threshold=self.config.cap_dark_threshold,
+                cap_min_area_px=self.config.cap_min_area_px,
+            )
+            if head_px and tail_px:
+                notes.append(
+                    "head/tail estimated from SAM mask principal axis "
+                    f"and {self.config.cap_endpoint_rule} cap rule"
+                )
+            else:
+                notes.append("head/tail unavailable from SAM mask")
+
+        confidence = detection.confidence
+        if sam_score is not None:
+            confidence = float(min(1.0, 0.7 * confidence + 0.3 * sam_score))
+
+        return DetectionResult(
+            found=detection.found,
+            label=detection.label,
+            confidence=confidence,
+            bbox=bbox,
+            notes="; ".join(notes),
+            source="vlm+sam",
             head_px=head_px,
             tail_px=tail_px,
             mask=mask,
@@ -314,6 +379,7 @@ def estimate_sample_bottle_keypoints(
     mask: np.ndarray,
     bbox: BoundingBox,
     *,
+    cap_endpoint_rule: str = "dark_cap",
     cap_dark_threshold: int,
     cap_min_area_px: int,
 ) -> tuple[PixelPoint | None, PixelPoint | None]:
@@ -324,6 +390,9 @@ def estimate_sample_bottle_keypoints(
     endpoints = _mask_axis_endpoints(mask_bool)
     if endpoints is None:
         return None, None
+
+    if cap_endpoint_rule.lower() == "topmost":
+        return _topmost_endpoint_keypoints(endpoints)
 
     cap_center = _dark_cap_center(
         image_bgr,
@@ -340,6 +409,15 @@ def estimate_sample_bottle_keypoints(
     dist_b = _point_distance(cap_center, endpoint_b)
     tail = endpoint_b if dist_a <= dist_b else endpoint_a
     return cap_center, tail
+
+
+def _topmost_endpoint_keypoints(
+    endpoints: tuple[PixelPoint, PixelPoint],
+) -> tuple[PixelPoint, PixelPoint]:
+    endpoint_a, endpoint_b = endpoints
+    if (endpoint_a.y, endpoint_a.x) <= (endpoint_b.y, endpoint_b.x):
+        return endpoint_a, endpoint_b
+    return endpoint_b, endpoint_a
 
 
 def _mask_axis_endpoints(mask: np.ndarray) -> tuple[PixelPoint, PixelPoint] | None:

@@ -45,7 +45,7 @@ class OpenRouterVLMTests(unittest.TestCase):
                     "message": {
                         "content": (
                             '{"found": true, "label": "cube", "confidence": 0.8, '
-                            '"box_2d": {"x_min": 1, "y_min": 2, "x_max": 10, "y_max": 20}, '
+                            '"box_2d": {"y1": 100, "x1": 200, "y2": 600, "x2": 800}, '
                             '"notes": "single visible cube"}'
                         )
                     },
@@ -74,7 +74,7 @@ class OpenRouterVLMTests(unittest.TestCase):
                 {
                     "finish_reason": "stop",
                     "message": {
-                        "content": '{"box_2d": [2, 3, 12, 18], "label": "red cube"}'
+                        "content": '{"box_2d": [250, 125, 750, 875], "label": "red cube"}'
                     },
                 }
             ]
@@ -89,8 +89,8 @@ class OpenRouterVLMTests(unittest.TestCase):
 
         self.assertTrue(detection.found)
         self.assertEqual(detection.confidence, 0.75)
-        self.assertEqual(detection.bbox.x_min, 2)
-        self.assertEqual(detection.bbox.y_max, 18)
+        self.assertEqual(detection.bbox.x_min, 4)
+        self.assertEqual(detection.bbox.y_max, 24)
 
     def test_accepts_nested_list_bbox(self):
         client = OpenRouterVLMClient(
@@ -102,7 +102,7 @@ class OpenRouterVLMTests(unittest.TestCase):
                 {
                     "finish_reason": "stop",
                     "message": {
-                        "content": '{"box_2d": [[2, 3, 12, 18]], "label": "red cube"}'
+                        "content": '{"box_2d": [[250, 125, 750, 875]], "label": "red cube"}'
                     },
                 }
             ]
@@ -116,7 +116,73 @@ class OpenRouterVLMTests(unittest.TestCase):
             )
 
         self.assertTrue(detection.found)
-        self.assertEqual(detection.bbox.x_max, 12)
+        self.assertEqual(detection.bbox.x_max, 28)
+
+    def test_accepts_legacy_pixel_bbox_dict(self):
+        client = OpenRouterVLMClient(
+            api_key="sk-or-test-key",
+            model="google/gemini-2.5-flash-lite",
+        )
+        response = {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {
+                        "content": (
+                            '{"box_2d": {"x_min": 2, "y_min": 3, "x_max": 12, "y_max": 18}, '
+                            '"label": "red cube"}'
+                        )
+                    },
+                }
+            ]
+        }
+
+        with patch.object(client, "_post_payload", return_value=response):
+            detection = client.detect_object(
+                np.zeros((32, 32, 3), dtype=np.uint8),
+                "red cube",
+                retry_without_json_schema=False,
+            )
+
+        self.assertTrue(detection.found)
+        self.assertEqual(detection.bbox.x_min, 2)
+        self.assertEqual(detection.bbox.y_max, 18)
+
+    def test_yxyx_bbox_falls_back_to_pixels_when_keypoints_fit(self):
+        client = OpenRouterVLMClient(
+            api_key="sk-or-test-key",
+            model="google/gemini-2.5-flash-lite",
+        )
+        response = {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {
+                        "content": (
+                            '{"found": true, "label": "upright test tube", '
+                            '"confidence": 0.95, '
+                            '"box_2d": {"y1": 333, "x1": 279, "y2": 424, "x2": 318}, '
+                            '"orientation": {"head_px": {"x": 293, "y": 352}, '
+                            '"tail_px": {"x": 305, "y": 421}}, '
+                            '"notes": "upright tube"}'
+                        )
+                    },
+                }
+            ]
+        }
+
+        with patch.object(client, "_post_payload", return_value=response):
+            detection = client.detect_object(
+                np.zeros((480, 640, 3), dtype=np.uint8),
+                "upright test tube",
+                retry_without_json_schema=False,
+            )
+
+        self.assertTrue(detection.found)
+        self.assertEqual(detection.bbox.x_min, 279)
+        self.assertEqual(detection.bbox.y_min, 333)
+        self.assertEqual(detection.bbox.x_max, 318)
+        self.assertEqual(detection.bbox.y_max, 424)
 
     def test_parses_orientation_keypoints(self):
         client = OpenRouterVLMClient(
@@ -131,7 +197,7 @@ class OpenRouterVLMTests(unittest.TestCase):
                         "content": (
                             '{"found": true, "label": "leftmost sample bottle", '
                             '"confidence": 0.9, '
-                            '"box_2d": {"x_min": 20, "y_min": 10, "x_max": 80, "y_max": 60}, '
+                            '"box_2d": {"y1": 100, "x1": 200, "y2": 600, "x2": 800}, '
                             '"orientation": {"head_px": {"x": 70, "y": 20}, '
                             '"tail_px": {"x": 25, "y": 55}}, '
                             '"notes": "leftmost visible bottle"}'

@@ -1,0 +1,66 @@
+target:
+  name: "blue test tube rack"
+  description: "From the left wrist camera view, find the visible blue test tube rack. Return one tight bounding box around the rack body. Do not select a single hole, tube, bottle, gripper, robot arm, cable, table, label, shadow, or background."
+
+detector:
+  mode: "grounded_sam"
+  color: "auto"
+  validate_vlm_color: false
+  fallback_to_color_on_vlm_mismatch: false
+
+grounded_sam:
+  grounding_model: "IDEA-Research/grounding-dino-tiny"
+  text_prompt: "blue test tube rack"
+  selection: "score"
+  box_threshold: 0.16
+  text_threshold: 0.16
+  device: "auto"
+
+  sam_model: "facebook/sam-vit-base"
+  use_sam: true
+  refine_bbox_with_mask: true
+  min_box_area_px: 200
+  max_box_area_ratio: 0.65
+  min_mask_area_px: 200
+  cap_endpoint_rule: "topmost"
+  cap_dark_threshold: 80
+  cap_min_area_px: 20
+
+realsense:
+  serial_number: 347622074336
+  width: 640
+  height: 480
+  fps: 30
+  visual_preset: 4
+  warmup_frames: 30
+  frame_timeout_ms: 20000
+  capture_retries: 5
+  reset_on_start: false
+  reset_wait_s: 5.0
+
+depth:
+  strategy: "median"
+  position_anchor: "bbox"
+  anchor_radius_px: 12
+  inner_ratio: 0.8
+  min_depth_m: 0.05
+  max_depth_m: 6.0
+  min_samples: 50
+  fallback_min_samples: 5
+  max_expand_ratio: 2.0
+  expand_steps: 3
+
+calibration:
+  enabled: true
+  active_camera: "left_wrist"
+  file: "calibration/extrinsics.yaml"
+
+output:
+  json: true
+  result_json: "runs/results/{run_id}.json"
+  history_dir: "runs/history"
+  debug_image: "runs/latest_left_wrist_rack_panel.jpg"
+  debug_rgb_image: "runs/latest_left_wrist_rack_rgb.jpg"
+  debug_depth_image: "runs/latest_left_wrist_rack_depth.jpg"
+  vlm_response: "runs/latest_left_wrist_rack_vlm_response.json"
+  save_depth: null

@@ -28,7 +28,9 @@ def draw_detection(
 
     lines = [f"{detection.label} {detection.confidence:.2f} [{detection.source}]"]
     if position is not None:
-        lines.append(f"x={position.x_m:.3f} y={position.y_m:.3f} z={position.z_m:.3f} m")
+        lines.append(
+            f"cam x={position.x_m:.3f} y={position.y_m:.3f} z={position.z_m:.3f} m"
+        )
         _draw_position_overlay(output, position)
     if orientation is not None:
         lines.append(f"angle={orientation.angle_deg_image:.1f} deg")

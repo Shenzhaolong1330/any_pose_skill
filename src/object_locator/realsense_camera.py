@@ -70,6 +70,7 @@ class RealSenseCamera:
         height: int = 480,
         fps: int = 30,
         serial_number: str | None = None,
+        visual_preset: int | None = None,
         reset_on_start: bool = False,
         reset_wait_s: float = 5.0,
     ) -> None:
@@ -85,6 +86,7 @@ class RealSenseCamera:
         self.height = height
         self.fps = fps
         self.serial_number = serial_number
+        self.visual_preset = visual_preset
         self.reset_on_start = reset_on_start
         self.reset_wait_s = reset_wait_s
         self._make_pipeline_objects()
@@ -122,6 +124,7 @@ class RealSenseCamera:
         )
         self.profile = self.pipeline.start(self.config)
         depth_sensor = self.profile.get_device().first_depth_sensor()
+        self._apply_depth_options(depth_sensor)
         self.depth_scale = float(depth_sensor.get_depth_scale())
         self.started = True
 
@@ -186,6 +189,14 @@ class RealSenseCamera:
             f"RealSense frame did not arrive within {timeout_ms} ms "
             f"after {retries} attempt(s): {last_error}"
         ) from last_error
+
+    def _apply_depth_options(self, depth_sensor) -> None:
+        if self.visual_preset is None:
+            return
+        option = self.rs.option.visual_preset
+        if not depth_sensor.supports(option):
+            raise RuntimeError("RealSense depth sensor does not support visual_preset")
+        depth_sensor.set_option(option, float(self.visual_preset))
 
     def _hardware_reset(self) -> None:
         device = self._find_reset_device()

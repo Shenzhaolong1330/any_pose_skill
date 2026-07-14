@@ -16,9 +16,9 @@ Runs the object-locator command from the repository root inferred from this skil
 By default, config.yaml saves non-overwriting results through output.result_json.
 
 Examples:
-  skills/realsense-object-locator/scripts/run_once.sh
-  skills/realsense-object-locator/scripts/run_once.sh --result-json 'runs/results/{run_id}.json'
-  skills/realsense-object-locator/scripts/run_once.sh -- --detector grounded_sam --json
+  skills/atomic-perception-locate-object-3d/scripts/run_once.sh
+  skills/atomic-perception-locate-object-3d/scripts/run_once.sh --result-json 'runs/results/{run_id}.json'
+  skills/atomic-perception-locate-object-3d/scripts/run_once.sh -- --detector grounded_sam --json
 USAGE
 }
 

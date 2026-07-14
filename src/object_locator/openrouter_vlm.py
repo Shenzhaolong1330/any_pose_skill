@@ -44,14 +44,17 @@ DETECTION_SCHEMA: dict[str, Any] = {
         },
         "box_2d": {
             "type": "object",
-            "description": "Pixel coordinates in the original image.",
+            "description": (
+                "Bounding box on a 0-1000 normalized image scale, ordered as "
+                "top y1, left x1, bottom y2, right x2."
+            ),
             "properties": {
-                "x_min": {"type": "number"},
-                "y_min": {"type": "number"},
-                "x_max": {"type": "number"},
-                "y_max": {"type": "number"},
+                "y1": {"type": "number"},
+                "x1": {"type": "number"},
+                "y2": {"type": "number"},
+                "x2": {"type": "number"},
             },
-            "required": ["x_min", "y_min", "x_max", "y_max"],
+            "required": ["y1", "x1", "y2", "x2"],
             "additionalProperties": False,
         },
         "notes": {
@@ -272,13 +275,15 @@ class OpenRouterVLMClient:
             "Do not include nearby objects, shadows, background tabletop, robot parts, cables, mouse, labels, or empty space. "
             "For a small colored cube/block, first locate the colored pixels, then put the box tightly around that colored object. "
             "Before returning, verify that the center of the box lies on the target object and that each edge touches the target's visible extent. "
-            "Coordinates must be pixel coordinates in the original image, with x_min/y_min as the "
-            "top-left corner and x_max/y_max as the bottom-right corner. "
+            "Return box_2d on a 0-1000 normalized image scale, not pixel coordinates. "
+            "Use exactly this order and field meaning: y1=top, x1=left, y2=bottom, x2=right. "
+            "For example, if the top-left corner is 20% from the left and 10% from the top, "
+            "x1 is 200 and y1 is 100. "
             "Also return orientation.head_px and orientation.tail_px. For a sample bottle, "
             "head_px is the center of the black cap/head; tail_px is the opposite end of the transparent bottle body. "
             "The direction tail_px -> head_px is the bottle pointing direction. "
             "If object-axis orientation is not meaningful or not visible, set both keypoints to {\"x\": 0, \"y\": 0}. "
-            "If the object is not visible, set found=false, confidence=0, and all box coordinates to 0. "
+            "If the object is not visible, set found=false, confidence=0, and y1/x1/y2/x2 to 0. "
             "Return exactly one complete JSON object. Do not include markdown, explanation, or trailing text."
         )
         payload: dict[str, Any] = {
@@ -387,13 +392,18 @@ def _detection_from_json(
     fallback_label: str,
 ) -> DetectionResult:
     box = parsed.get("box_2d") or parsed.get("bbox") or {}
-    bbox = _bbox_from_value(box)
-    bbox = bbox.denormalized_if_needed(image_width, image_height).clamp(
-        image_width, image_height
+    head_px, tail_px = _orientation_points_from_json(parsed, image_width, image_height)
+    bbox = _bbox_from_value(box, image_width, image_height).clamp(image_width, image_height)
+    bbox = _fallback_pixel_yxyx_bbox_if_keypoints_fit(
+        box,
+        bbox,
+        head_px,
+        tail_px,
+        image_width,
+        image_height,
     )
     confidence = _clamp_float(parsed.get("confidence", 0.75 if bbox.is_valid() else 0.0), 0.0, 1.0)
     found = bool(parsed.get("found", bbox.is_valid())) and bbox.is_valid()
-    head_px, tail_px = _orientation_points_from_json(parsed, image_width, image_height)
     return DetectionResult(
         found=found,
         label=str(parsed.get("label") or fallback_label),
@@ -406,23 +416,97 @@ def _detection_from_json(
     )
 
 
-def _bbox_from_value(value: Any) -> BoundingBox:
+def _bbox_from_value(value: Any, image_width: int, image_height: int) -> BoundingBox:
     if isinstance(value, dict):
+        if all(key in value for key in ("y1", "x1", "y2", "x2")):
+            return _bbox_from_yxyx_1000(
+                value.get("y1"),
+                value.get("x1"),
+                value.get("y2"),
+                value.get("x2"),
+                image_width,
+                image_height,
+            )
         return BoundingBox(
             float(value.get("x_min", value.get("xmin", value.get("x1", 0.0)))),
             float(value.get("y_min", value.get("ymin", value.get("y1", 0.0)))),
             float(value.get("x_max", value.get("xmax", value.get("x2", 0.0)))),
             float(value.get("y_max", value.get("ymax", value.get("y2", 0.0)))),
-        )
+        ).denormalized_if_needed(image_width, image_height)
 
     if isinstance(value, (list, tuple)):
         box = value
         if len(box) == 1 and isinstance(box[0], (list, tuple, dict)):
-            return _bbox_from_value(box[0])
+            return _bbox_from_value(box[0], image_width, image_height)
         if len(box) >= 4:
-            return BoundingBox(float(box[0]), float(box[1]), float(box[2]), float(box[3]))
+            return _bbox_from_yxyx_1000(
+                box[0],
+                box[1],
+                box[2],
+                box[3],
+                image_width,
+                image_height,
+            )
 
     return BoundingBox(0.0, 0.0, 0.0, 0.0)
+
+
+def _fallback_pixel_yxyx_bbox_if_keypoints_fit(
+    raw_box: Any,
+    bbox: BoundingBox,
+    head_px: PixelPoint | None,
+    tail_px: PixelPoint | None,
+    image_width: int,
+    image_height: int,
+) -> BoundingBox:
+    if head_px is None or tail_px is None:
+        return bbox
+    if _bbox_contains_point(bbox, head_px) and _bbox_contains_point(bbox, tail_px):
+        return bbox
+
+    pixel_bbox = _bbox_from_yxyx_pixel(raw_box)
+    if pixel_bbox is None:
+        return bbox
+    pixel_bbox = pixel_bbox.clamp(image_width, image_height)
+    if _bbox_contains_point(pixel_bbox, head_px) and _bbox_contains_point(pixel_bbox, tail_px):
+        return pixel_bbox
+    return bbox
+
+
+def _bbox_from_yxyx_pixel(value: Any) -> BoundingBox | None:
+    if isinstance(value, dict) and all(key in value for key in ("y1", "x1", "y2", "x2")):
+        return BoundingBox(
+            float(value.get("x1")),
+            float(value.get("y1")),
+            float(value.get("x2")),
+            float(value.get("y2")),
+        )
+    if isinstance(value, (list, tuple)):
+        if len(value) == 1 and isinstance(value[0], (list, tuple, dict)):
+            return _bbox_from_yxyx_pixel(value[0])
+        if len(value) >= 4:
+            return BoundingBox(float(value[1]), float(value[0]), float(value[3]), float(value[2]))
+    return None
+
+
+def _bbox_contains_point(bbox: BoundingBox, point: PixelPoint) -> bool:
+    return bbox.x_min <= point.x <= bbox.x_max and bbox.y_min <= point.y <= bbox.y_max
+
+
+def _bbox_from_yxyx_1000(
+    y1: Any,
+    x1: Any,
+    y2: Any,
+    x2: Any,
+    image_width: int,
+    image_height: int,
+) -> BoundingBox:
+    return BoundingBox(
+        float(x1) / 1000.0 * image_width,
+        float(y1) / 1000.0 * image_height,
+        float(x2) / 1000.0 * image_width,
+        float(y2) / 1000.0 * image_height,
+    )
 
 
 def _orientation_points_from_json(

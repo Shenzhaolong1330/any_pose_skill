@@ -21,6 +21,7 @@ The final JSON is also saved to `output.result_json`, normally `runs/results/{ru
   "position": {},
   "position_anchor": "head",
   "position_base": {},
+  "points_base": {},
   "orientation": {},
   "debug_outputs": {},
   "intrinsics": {},
@@ -35,6 +36,7 @@ The final JSON is also saved to `output.result_json`, normally `runs/results/{ru
 - `position`: 3D position estimate for the selected anchor point.
 - `position_anchor`: Which part was used for position, usually `head`, `tail`, or `bbox`.
 - `position_base`: Optional transformed position in robot base frame.
+- `points_base`: Optional base-frame points for bbox center, head, and tail in the same frame.
 - `orientation`: Optional direction estimate.
 - `debug_outputs`: Paths to generated debug images.
 
@@ -127,6 +129,7 @@ When `output.result_json` or `output.history_dir` is enabled, `debug_outputs` in
   "head_m": {"x": -0.12, "y": 0.04, "z": 0.68},
   "tail_m": null,
   "vector_3d": null,
+  "tail_to_head_points_m": null,
   "definition": "tail_px -> head_px; for sample bottles, this points toward the black cap/head"
 }
 ```
@@ -134,6 +137,7 @@ When `output.result_json` or `output.history_dir` is enabled, `debug_outputs` in
 - `angle_deg_image`: 2D image-plane angle. In image coordinates, 0 degrees points right and 90 degrees points down.
 - `vector_px`: Unit vector in pixel coordinates from tail to head.
 - `vector_3d`: 3D unit vector when both endpoints have enough valid depth.
+- `tail_to_head_points_m`: Camera-frame 3D interpolation points at `tail + ratio * (head - tail)`, keyed as `tail_to_head_1_4`, `tail_to_head_1_5`, and `tail_to_head_1_3`. This is `null` unless both endpoints have enough valid depth.
 - `vector_3d: null` is common for transparent bottles because the tail often lacks depth.
 
 ## Base Position
@@ -176,6 +180,39 @@ If unavailable, the shape is still explicit:
 ```
 
 Keep using `position` for camera-frame values. Use `position_base.x_m/y_m/z_m` only when `position_base.available` is true.
+
+## Base Points
+
+When calibration is available, `points_base` directly reports the bbox center, head, and tail in the robot base frame:
+
+```json
+{
+  "available": true,
+  "enabled": true,
+  "active_camera": "head",
+  "frame": "base",
+  "camera_frame": "head_image",
+  "bbox_center": {
+    "x_m": 0.44,
+    "y_m": -0.11,
+    "z_m": -0.24,
+    "source_camera_m": {"x": 0.12, "y": -0.05, "z": 0.71}
+  },
+  "head": {
+    "x_m": 0.47,
+    "y_m": -0.10,
+    "z_m": -0.24,
+    "source_camera_m": {"x": 0.14, "y": -0.05, "z": 0.71}
+  },
+  "tail": null,
+  "tail_to_head_1_4": null,
+  "tail_to_head_1_5": null,
+  "tail_to_head_1_3": null,
+  "transform_chain": ["base_T_camera"]
+}
+```
+
+`head`, `tail`, or a `tail_to_head_*` point is `null` when the required endpoint depth is unavailable. `bbox_center` is `null` only when bbox-center depth estimation fails.
 
 ## Coordinate Frame
 

@@ -7,6 +7,12 @@ import numpy as np
 
 from .models import BoundingBox, CameraIntrinsics, DetectionResult, OrientationEstimate, PixelPoint, PositionEstimate
 
+TAIL_TO_HEAD_POINT_RATIOS = (
+    ("tail_to_head_1_4", 1.0 / 4.0),
+    ("tail_to_head_1_5", 1.0 / 5.0),
+    ("tail_to_head_1_3", 1.0 / 3.0),
+)
+
 
 class DepthEstimationError(ValueError):
     """Raised when a bounding box does not contain enough usable depth."""
@@ -139,6 +145,122 @@ def estimate_position_from_depth(
     )
 
 
+def estimate_position_from_bbox_corners(
+    depth_m: np.ndarray,
+    intrinsics: CameraIntrinsics,
+    bbox: BoundingBox,
+    config: DepthEstimatorConfig | None = None,
+    *,
+    corner_radius_px: int | float = 3,
+) -> PositionEstimate:
+    if config is None:
+        config = DepthEstimatorConfig()
+    if depth_m.ndim != 2:
+        raise DepthEstimationError("depth_m must be a 2D array in meters")
+
+    image_height, image_width = depth_m.shape[:2]
+    full_box = bbox.denormalized_if_needed(image_width, image_height).clamp(
+        image_width, image_height
+    )
+    if not full_box.is_valid():
+        raise DepthEstimationError(f"invalid bounding box: {full_box}")
+
+    corners = [
+        PixelPoint(full_box.x_min, full_box.y_min),
+        PixelPoint(full_box.x_max, full_box.y_min),
+        PixelPoint(full_box.x_min, full_box.y_max),
+        PixelPoint(full_box.x_max, full_box.y_max),
+    ]
+    radius_px = max(0, int(round(float(corner_radius_px))))
+    min_corner_samples = max(1, int(config.fallback_min_samples))
+    points_3d = []
+    sample_count = 0
+    roi_area = 0
+    missing = []
+    for index, corner in enumerate(corners):
+        corner = corner.clamp(image_width, image_height)
+        depth, samples = _sample_depth_near_point(
+            depth_m,
+            corner,
+            config.min_depth_m,
+            config.max_depth_m,
+            radius_px,
+        )
+        roi_area += _point_window_area(depth_m, corner, radius_px)
+        sample_count += samples
+        if depth is None or samples < min_corner_samples:
+            missing.append(index)
+            continue
+        points_3d.append(deproject_pixel(intrinsics, corner.x, corner.y, depth))
+
+    if missing:
+        raise DepthEstimationError(
+            f"not enough valid depth near bbox corners {missing}; "
+            f"need at least {min_corner_samples} samples at each corner"
+        )
+
+    point = np.asarray(points_3d, dtype=np.float64).mean(axis=0)
+    u_px = float(sum(corner.x for corner in corners) / len(corners))
+    v_px = float(sum(corner.y for corner in corners) / len(corners))
+    return PositionEstimate(
+        x_m=float(point[0]),
+        y_m=float(point[1]),
+        z_m=float(point[2]),
+        u_px=u_px,
+        v_px=v_px,
+        depth_m=float(point[2]),
+        sample_count=int(sample_count),
+        valid_fraction=float(sample_count / max(1, roi_area)),
+        strategy="bbox_corners_median",
+        bbox_used=full_box,
+    )
+
+
+def estimate_bbox_corner_points(
+    depth_m: np.ndarray,
+    intrinsics: CameraIntrinsics,
+    bbox: BoundingBox,
+    config: DepthEstimatorConfig | None = None,
+    *,
+    corner_radius_px: int | float = 3,
+) -> dict[str, tuple[float, float, float] | None]:
+    if config is None:
+        config = DepthEstimatorConfig()
+    if depth_m.ndim != 2:
+        raise DepthEstimationError("depth_m must be a 2D array in meters")
+
+    image_height, image_width = depth_m.shape[:2]
+    full_box = bbox.denormalized_if_needed(image_width, image_height).clamp(
+        image_width, image_height
+    )
+    if not full_box.is_valid():
+        raise DepthEstimationError(f"invalid bounding box: {full_box}")
+
+    corners = {
+        "bbox_x1_y1": PixelPoint(full_box.x_min, full_box.y_min),
+        "bbox_x2_y1": PixelPoint(full_box.x_max, full_box.y_min),
+        "bbox_x1_y2": PixelPoint(full_box.x_min, full_box.y_max),
+        "bbox_x2_y2": PixelPoint(full_box.x_max, full_box.y_max),
+    }
+    radius_px = max(0, int(round(float(corner_radius_px))))
+    min_corner_samples = max(1, int(config.fallback_min_samples))
+    points: dict[str, tuple[float, float, float] | None] = {}
+    for name, corner in corners.items():
+        corner = corner.clamp(image_width, image_height)
+        depth, samples = _sample_depth_near_point(
+            depth_m,
+            corner,
+            config.min_depth_m,
+            config.max_depth_m,
+            radius_px,
+        )
+        if depth is None or samples < min_corner_samples:
+            points[name] = None
+            continue
+        points[name] = deproject_pixel(intrinsics, corner.x, corner.y, depth)
+    return points
+
+
 def estimate_orientation(
     depth_m: np.ndarray,
     intrinsics: CameraIntrinsics,
@@ -181,19 +303,24 @@ def estimate_orientation(
     head_m = None
     tail_m = None
     vector_3d = None
-    if (
-        head_depth is not None
-        and tail_depth is not None
-        and head_samples >= config.min_samples
-        and tail_samples >= config.min_samples
-    ):
+    tail_to_head_points_m = None
+    if head_depth is not None and head_samples >= config.min_samples:
         head_m = deproject_pixel(intrinsics, head_px.x, head_px.y, head_depth)
+    if tail_depth is not None and tail_samples >= config.min_samples:
         tail_m = deproject_pixel(intrinsics, tail_px.x, tail_px.y, tail_depth)
-        vector = np.array(head_m, dtype=np.float32) - np.array(tail_m, dtype=np.float32)
+
+    if head_m is not None and tail_m is not None:
+        head_array = np.array(head_m, dtype=np.float32)
+        tail_array = np.array(tail_m, dtype=np.float32)
+        vector = head_array - tail_array
         norm = float(np.linalg.norm(vector))
         if norm > 1e-6:
             normalized = vector / norm
             vector_3d = (float(normalized[0]), float(normalized[1]), float(normalized[2]))
+            tail_to_head_points_m = {
+                name: _tuple_from_array(tail_array + vector * ratio)
+                for name, ratio in TAIL_TO_HEAD_POINT_RATIOS
+            }
 
     return OrientationEstimate(
         head_px=head_px,
@@ -206,9 +333,14 @@ def estimate_orientation(
         head_m=head_m,
         tail_m=tail_m,
         vector_3d=vector_3d,
+        tail_to_head_points_m=tail_to_head_points_m,
         head_sample_count=head_samples,
         tail_sample_count=tail_samples,
     )
+
+
+def _tuple_from_array(value: np.ndarray) -> tuple[float, float, float]:
+    return (float(value[0]), float(value[1]), float(value[2]))
 
 
 def _sample_depth_near_point(
@@ -233,6 +365,17 @@ def _sample_depth_near_point(
     if valid.size == 0:
         return None, 0
     return float(np.median(valid)), int(valid.size)
+
+
+def _point_window_area(depth_m: np.ndarray, point: PixelPoint, radius_px: int) -> int:
+    radius_px = max(0, int(radius_px))
+    x = int(round(point.x))
+    y = int(round(point.y))
+    x0 = max(0, x - radius_px)
+    y0 = max(0, y - radius_px)
+    x1 = min(depth_m.shape[1], x + radius_px + 1)
+    y1 = min(depth_m.shape[0], y + radius_px + 1)
+    return max(0, x1 - x0) * max(0, y1 - y0)
 
 
 def _depth_candidate_boxes(

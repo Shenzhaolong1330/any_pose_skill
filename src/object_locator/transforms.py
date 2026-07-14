@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 import math
 from pathlib import Path
@@ -100,6 +101,102 @@ def position_base_from_calibration(
     }
 
 
+def points_base_from_calibration(
+    points_camera_m: Mapping[str, tuple[float, float, float] | None],
+    *,
+    enabled: bool,
+    calibration_file: str | None,
+    active_camera: str,
+    config_path: str | Path,
+) -> dict[str, Any]:
+    base = {
+        "available": False,
+        "enabled": bool(enabled),
+        "active_camera": active_camera,
+        "calibration_file": calibration_file,
+        "convention": "parent_T_child maps p_child to p_parent: p_parent = R * p_child + t",
+    }
+    empty_points = {name: None for name in points_camera_m}
+    if not enabled:
+        return {**base, "reason": "calibration.enabled is false", **empty_points}
+    if not calibration_file:
+        return {**base, "reason": "calibration.file is not set", **empty_points}
+
+    try:
+        calibration_path = _resolve_relative(calibration_file, Path(config_path).parent)
+        raw = _load_yaml(calibration_path)
+        transform, metadata = base_T_camera_from_calibration(
+            raw,
+            active_camera=active_camera,
+            calibration_path=calibration_path,
+        )
+        variants = base_T_camera_variants_from_calibration(
+            raw,
+            active_camera=active_camera,
+            calibration_path=calibration_path,
+        )
+    except TransformError as exc:
+        return {**base, "reason": str(exc), **empty_points}
+
+    points_base = _apply_points_variants(points_camera_m, variants)
+
+    return {
+        **base,
+        "available": True,
+        "reason": None,
+        "frame": metadata["base_frame"],
+        "camera_frame": metadata["camera_frame"],
+        "transform_chain": metadata["transform_chain"],
+        "calibration_file": str(metadata["calibration_file"]),
+        **points_base,
+    }
+
+
+def _apply_points_variants(
+    points_camera_m: Mapping[str, tuple[float, float, float] | None],
+    variants: list[tuple[str, RigidTransform, dict[str, Any]]],
+) -> dict[str, Any]:
+    points_base: dict[str, Any] = {}
+    for name, point_camera in points_camera_m.items():
+        if point_camera is None:
+            points_base[name] = None
+            continue
+        transformed_points = {}
+        for variant_name, transform, _metadata in variants:
+            point_base = transform.apply_point(point_camera)
+            transformed_points[_base_variant_output_name(variant_name)] = {
+                "x_m": point_base[0],
+                "y_m": point_base[1],
+                "z_m": point_base[2],
+            }
+        point_result = {
+            output_name: transformed_points[output_name]
+            for output_name in ("base", "baseright", "baseleft")
+            if output_name in transformed_points
+        }
+        for output_name, point_base in transformed_points.items():
+            if output_name not in point_result:
+                point_result[output_name] = point_base
+        point_result["source"] = {
+            "x_m": point_camera[0],
+            "y_m": point_camera[1],
+            "z_m": point_camera[2],
+        }
+        points_base[name] = point_result
+    return points_base
+
+
+def _base_variant_output_name(transform_name: str) -> str:
+    aliases = {
+        "base_T_camera": "base",
+        "left_arm_base_T_camera": "baseleft",
+        "right_arm_base_T_camera": "baseright",
+        "flange_T_camera": "base",
+        "inverse(camera_T_flange)": "base",
+    }
+    return aliases.get(transform_name, transform_name)
+
+
 def base_T_camera_from_calibration(
     raw: dict[str, Any],
     *,
@@ -158,6 +255,60 @@ def base_T_camera_from_calibration(
         "transform_chain": chain,
         "calibration_file": calibration_path,
     }
+
+
+def base_T_camera_variants_from_calibration(
+    raw: dict[str, Any],
+    *,
+    active_camera: str,
+    calibration_path: Path,
+) -> list[tuple[str, RigidTransform, dict[str, Any]]]:
+    if not isinstance(raw, dict):
+        raise TransformError(f"calibration file must contain a YAML object: {calibration_path}")
+
+    cameras = raw.get("cameras")
+    if not isinstance(cameras, dict):
+        raise TransformError("calibration file must contain a cameras object")
+
+    camera_name = active_camera or str(raw.get("active_camera", "head"))
+    camera = cameras.get(camera_name)
+    if not isinstance(camera, dict):
+        raise TransformError(f"camera {camera_name!r} not found in calibration file")
+
+    frames = raw.get("frames") if isinstance(raw.get("frames"), dict) else {}
+    base_frame = str(camera.get("base_frame", frames.get("base", "base")))
+    camera_frame = str(
+        camera.get("camera_frame", frames.get("camera", "realsense_color_optical_frame"))
+    )
+
+    variants: list[tuple[str, RigidTransform, dict[str, Any]]] = []
+    for key, value in camera.items():
+        if key == "base_T_camera" or key.endswith("_base_T_camera"):
+            transform = RigidTransform.from_spec(key, value)
+            variants.append(
+                (
+                    key,
+                    transform,
+                    {
+                        "active_camera": camera_name,
+                        "base_frame": base_frame,
+                        "camera_frame": camera_frame,
+                        "transform_chain": [key],
+                        "calibration_file": calibration_path,
+                    },
+                )
+            )
+
+    if variants:
+        return variants
+
+    transform, metadata = base_T_camera_from_calibration(
+        raw,
+        active_camera=active_camera,
+        calibration_path=calibration_path,
+    )
+    variant_name = metadata["transform_chain"][-1]
+    return [(variant_name, transform, metadata)]
 
 
 def _load_base_T_flange(value: Any, calibration_path: Path) -> RigidTransform:

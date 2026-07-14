@@ -20,11 +20,17 @@ class ConfigTests(unittest.TestCase):
         config = config_from_dict(
             {
                 "target": {"name": "blue cube"},
-                "detector": {"mode": "color", "color": "blue", "min_area_px": 99},
+                "detector": {
+                    "mode": "color",
+                    "color": "blue",
+                    "min_area_px": 99,
+                    "refine_vlm_with_sam": True,
+                },
                 "grounded_sam": {
                     "text_prompt": "sample bottle",
                     "selection": "leftmost",
                     "box_threshold": 0.3,
+                    "cap_endpoint_rule": "topmost",
                     "cap_dark_threshold": 70,
                 },
                 "openrouter": {
@@ -37,6 +43,7 @@ class ConfigTests(unittest.TestCase):
                     "serial_number": "123",
                     "width": 848,
                     "height": 480,
+                    "visual_preset": 4,
                     "frame_timeout_ms": 20000,
                     "capture_retries": 5,
                     "reset_on_start": True,
@@ -71,9 +78,11 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.detector.min_area_px, 99)
         self.assertTrue(config.detector.validate_vlm_color)
         self.assertTrue(config.detector.fallback_to_color_on_vlm_mismatch)
+        self.assertTrue(config.detector.refine_vlm_with_sam)
         self.assertEqual(config.grounded_sam.text_prompt, "sample bottle")
         self.assertEqual(config.grounded_sam.selection, "leftmost")
         self.assertEqual(config.grounded_sam.box_threshold, 0.3)
+        self.assertEqual(config.grounded_sam.cap_endpoint_rule, "topmost")
         self.assertEqual(config.grounded_sam.cap_dark_threshold, 70)
         self.assertEqual(config.openrouter.model, "openai/gpt-4o-mini")
         self.assertEqual(config.openrouter.max_tokens, 2048)
@@ -81,6 +90,7 @@ class ConfigTests(unittest.TestCase):
         self.assertFalse(config.openrouter.retry_without_json_schema)
         self.assertEqual(config.realsense.serial_number, "123")
         self.assertEqual(config.realsense.width, 848)
+        self.assertEqual(config.realsense.visual_preset, 4)
         self.assertEqual(config.realsense.frame_timeout_ms, 20000)
         self.assertEqual(config.realsense.capture_retries, 5)
         self.assertTrue(config.realsense.reset_on_start)

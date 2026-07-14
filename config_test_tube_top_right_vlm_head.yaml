@@ -1,0 +1,82 @@
+target:
+  name: "top-right loose test tube"
+  description: "Find exactly one loose transparent test tube lying on the bare white tabletop above and outside the black test-tube rack. Select the loose tube whose full-object bounding box is highest in the image (smallest y coordinate); if candidates are on the same top row, choose the rightmost one (largest x coordinate). Exclude the rack, rack holes, tubes already inserted in the rack, empty tabletop, robot parts, shadows, and the large white rectangular device. Return a tight box around the whole loose tube. head_px is the black cap center and tail_px is the opposite transparent closed end."
+
+detector:
+  mode: "vlm"
+  color: "auto"
+  min_area_px: 100
+  max_area_ratio: 0.10
+  min_saturation: 60
+  min_value: 40
+  morph_kernel: 5
+  validate_vlm_color: false
+  min_vlm_color_ratio: 0.02
+  fallback_to_color_on_vlm_mismatch: false
+  refine_vlm_with_sam: true
+
+grounded_sam:
+  grounding_model: "IDEA-Research/grounding-dino-tiny"
+  text_prompt: "test tube"
+  selection: "topmost"
+  box_threshold: 0.25
+  text_threshold: 0.25
+  device: "auto"
+  sam_model: "facebook/sam-vit-base"
+  use_sam: true
+  refine_bbox_with_mask: true
+  min_box_area_px: 100
+  max_box_area_ratio: 0.5
+  min_mask_area_px: 100
+  cap_endpoint_rule: "dark_cap"
+  cap_dark_threshold: 80
+  cap_min_area_px: 20
+
+openrouter:
+  model: "google/gemini-3.5-flash"
+  timeout_s: 60.0
+  temperature: 0.0
+  jpeg_quality: 90
+  max_tokens: 1024
+  use_json_schema: true
+  require_parameters: true
+  retry_without_json_schema: true
+
+realsense:
+  serial_number: 348522072761
+  width: 640
+  height: 480
+  fps: 30
+  visual_preset: 4
+  warmup_frames: 30
+  frame_timeout_ms: 20000
+  capture_retries: 5
+  reset_on_start: false
+  reset_wait_s: 5.0
+
+depth:
+  strategy: "median"
+  position_anchor: "bbox"
+  anchor_radius_px: 12
+  inner_ratio: 0.7
+  min_depth_m: 0.05
+  max_depth_m: 6.0
+  min_samples: 50
+  fallback_min_samples: 5
+  max_expand_ratio: 2.5
+  expand_steps: 3
+
+calibration:
+  enabled: true
+  active_camera: "head"
+  file: "calibration/extrinsics.yaml"
+
+output:
+  json: true
+  result_json: "runs/latest_top_right_test_tube_result.json"
+  history_dir: "runs/history"
+  debug_image: "runs/latest_top_right_test_tube_panel.jpg"
+  debug_rgb_image: "runs/latest_top_right_test_tube_rgb.jpg"
+  debug_depth_image: "runs/latest_top_right_test_tube_depth.jpg"
+  vlm_response: "runs/latest_top_right_test_tube_vlm_response.json"
+  save_depth: null

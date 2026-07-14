@@ -8,30 +8,82 @@
 # `calibration.enabled: true` in config.yaml.
 
 version: 1
-active_camera: "head"
+active_camera: "wrist"
 
 frames:
   base: "base"
-  flange: "flange"
-  camera: "realsense_color_optical_frame"
+  left_flange: "left_tcp"
+  right_flange: "right_tcp"
 
 cameras:
   # Head/static camera mounted in the workspace.
-  # Fill this with the calibrated pose of the RealSense color optical frame
-  # relative to the robot base frame.
   head:
-    camera_frame: "head_realsense_color_optical_frame"
+    camera_frame: "head_image"
     base_T_camera:
-      translation_m: [0.0, 0.0, 0.0]
-      rotation_quat_xyzw: [0.0, 0.0, 0.0, 1.0]
+      # Averaged base_T_head_image from left-arm and right-arm head calibration.
+      matrix:
+        - [-0.041969908317757244, -0.8686178533947606, 0.49370188531104153, 0.05404365098486816]
+        - [-0.9988748559180232, 0.0255586240536815, -0.0399472020450857, 0.031141805322176953]
+        - [0.02208051200827041, -0.49482297996390623, -0.8687132262657752, 0.3464255200659715]
+        - [0.0, 0.0, 0.0, 1.0]
+    left_arm_base_T_camera:
+      # base_T_head_image from left-arm calibration:
+      # /home/deepcybo/Le-nero/dual_arm_teleop/calibration/all_camera_calibration_4.json
+      matrix:
+        - [-0.039690580097199724, -0.863819921575778, 0.5022348065799149, 0.04400120189464904]
+        - [-0.9990246113751635, 0.0245717430457002, -0.036688626444712574, 0.03288855350117385]
+        - [0.01935158180230609, -0.50320112532914, -0.863952628185849, 0.350226865665676]
+        - [0.0, 0.0, 0.0, 1.0]
+    right_arm_base_T_camera:
+      # base_T_head_image from right-arm calibration:
+      # /home/deepcybo/dual_arm_camera_calibration/calibration/head_eye_result/head_to_base.json
+      matrix:
+        - [-0.04422216522979361, -0.8733314809807621, 0.4851149600149822, 0.06408610007508728]
+        - [-0.9987130790463717, 0.026576920488553313, -0.04319552105323965, 0.029395057143180053]
+        - [0.024831146653035624, -0.48640085487722384, -0.8733828613675684, 0.34262417446626703]
+        - [0.0, 0.0, 0.0, 1.0]
 
-  # Wrist camera mounted on the robot flange.
-  # The static hand-eye calibration gives flange_T_camera.
-  # The current robot state must provide base_T_flange at runtime.
+  # Backward-compatible alias for the right wrist camera.
   wrist:
-    camera_frame: "wrist_realsense_color_optical_frame"
+    camera_frame: "right_wrist_image"
+    flange_frame: "right_tcp"
     flange_T_camera:
-      translation_m: [0.0, 0.0, 0.0]
-      rotation_quat_xyzw: [0.0, 0.0, 0.0, 1.0]
+      # right_tcp_T_right_wrist_image from
+      # /home/deepcybo/Le-nero/dual_arm_teleop/calibration/all_camera_calibration_4.json
+      matrix:
+        - [0.028411396803585065, -0.9664999109980023, -0.2550896206679586, 0.07937578800291172]
+        - [0.9995764142300726, 0.029080434534578314, 0.001149104969362047, -7.149106716079767e-05]
+        - [0.0063075071636691515, -0.25501421601184093, 0.9669167311538498, -0.12481005896111964]
+        - [0.0, 0.0, 0.0, 1.0]
+    base_T_flange:
+      file: "base_T_flange.yaml"
+
+  # Left wrist camera mounted on left_tcp.
+  left_wrist:
+    camera_frame: "left_wrist_image"
+    flange_frame: "left_tcp"
+    flange_T_camera:
+      # left_tcp_T_left_wrist_image from
+      # /home/deepcybo/Le-nero/dual_arm_teleop/calibration/all_camera_calibration_4.json
+      matrix:
+        - [0.03769884075941066, -0.9665676750973736, -0.2536251700093166, 0.07624849370733963]
+        - [0.9992825066857144, 0.03738935384940978, 0.006042189225683822, -0.0016947442193537329]
+        - [0.003642696434227405, -0.25367097917495757, 0.9672837045495527, -0.1291598437785287]
+        - [0.0, 0.0, 0.0, 1.0]
+    base_T_flange:
+      file: "base_T_left_flange.yaml"
+
+  # Right wrist camera mounted on right_tcp.
+  right_wrist:
+    camera_frame: "right_wrist_image"
+    flange_frame: "right_tcp"
+    flange_T_camera:
+      # right_tcp_T_right_wrist_image from
+      # /home/deepcybo/Le-nero/dual_arm_teleop/calibration/all_camera_calibration_4.json
+      matrix:
+        - [0.028411396803585065, -0.9664999109980023, -0.2550896206679586, 0.07937578800291172]
+        - [0.9995764142300726, 0.029080434534578314, 0.001149104969362047, -7.149106716079767e-05]
+        - [0.0063075071636691515, -0.25501421601184093, 0.9669167311538498, -0.12481005896111964]
+        - [0.0, 0.0, 0.0, 1.0]
     base_T_flange:
       file: "base_T_flange.yaml"
