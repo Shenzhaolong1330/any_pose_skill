@@ -1,0 +1,91 @@
+target:
+  name: "empty blank tabletop placement area"
+  description: >
+    From the head camera view, choose exactly one unobstructed blank white
+    tabletop area large enough to place one test tube. Return a tight box around
+    only the empty tabletop area. Prefer an area as close as possible to the
+    geometric center of the usable tabletop, while keeping a generous margin
+    from the table edges and the rack. The entire box must contain no test tube,
+    yellow cap, rack, hole, robot arm, gripper, cable, shadow, label, or white
+    equipment. Choose the broadest clear central area available, with enough
+    margin for the tube and gripper; only move away from the center when the
+    center region is obstructed or too small.
+
+detector:
+  mode: "vlm"
+  color: "auto"
+  min_area_px: 100
+  max_area_ratio: 0.35
+  min_saturation: 30
+  min_value: 40
+  morph_kernel: 3
+  validate_vlm_color: false
+  min_vlm_color_ratio: 0.02
+  fallback_to_color_on_vlm_mismatch: false
+  refine_vlm_with_sam: false
+
+grounded_sam:
+  grounding_model: "IDEA-Research/grounding-dino-tiny"
+  text_prompt: "empty blank white tabletop area"
+  selection: "score"
+  box_threshold: 0.16
+  text_threshold: 0.16
+  device: "auto"
+  sam_model: "facebook/sam-vit-base"
+  use_sam: false
+  refine_bbox_with_mask: false
+  min_box_area_px: 100
+  max_box_area_ratio: 0.35
+  min_mask_area_px: 20
+  cap_endpoint_rule: "topmost"
+  cap_dark_threshold: 80
+  cap_min_area_px: 10
+
+openrouter:
+  model: "google/gemini-3.5-flash"
+  timeout_s: 60.0
+  temperature: 0.0
+  jpeg_quality: 90
+  max_tokens: 2048
+  use_json_schema: true
+  require_parameters: true
+  retry_without_json_schema: true
+
+realsense:
+  serial_number: 348522072761
+  width: 640
+  height: 480
+  fps: 30
+  visual_preset: 4
+  warmup_frames: 30
+  frame_timeout_ms: 20000
+  capture_retries: 5
+  reset_on_start: false
+  reset_wait_s: 5.0
+
+depth:
+  strategy: "median"
+  position_anchor: "bbox_corners"
+  anchor_radius_px: 8
+  inner_ratio: 0.75
+  min_depth_m: 0.05
+  max_depth_m: 6.0
+  min_samples: 8
+  fallback_min_samples: 3
+  max_expand_ratio: 2.0
+  expand_steps: 3
+
+calibration:
+  enabled: true
+  active_camera: "head"
+  file: "calibration/extrinsics.yaml"
+
+output:
+  json: true
+  result_json: "runs/results/{run_id}.json"
+  history_dir: "runs/history"
+  debug_image: "runs/latest_empty_table_place_panel.jpg"
+  debug_rgb_image: "runs/latest_empty_table_place_rgb.jpg"
+  debug_depth_image: "runs/latest_empty_table_place_depth.jpg"
+  vlm_response: "runs/latest_empty_table_place_vlm_response.json"
+  save_depth: null

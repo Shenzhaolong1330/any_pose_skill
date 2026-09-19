@@ -1,0 +1,89 @@
+target:
+  name: "upright vertical test tube"
+  description: "Find exactly one upright transparent test tube standing vertically on the bare white tabletop or near the black test-tube rack. Choose the visible upright tube, not an empty rack hole or the rack body. Exclude the black rack, rack holes, tubes already inserted in the rack, horizontal tubes, empty tabletop, robot parts, shadows, and the large white rectangular device. Return a tight box around the entire visible upright tube: the box must include the topmost visible end and the faint transparent vertical body down to the lower closed end. Use box_2d on a 0-1000 normalized image scale in y1,x1,y2,x2 order, not pixel coordinates. head_px is the topmost visible point of the tube, and tail_px is the opposite lower visible end in original image pixels."
+
+detector:
+  mode: "vlm"
+  color: "auto"
+  min_area_px: 80
+  max_area_ratio: 0.10
+  min_saturation: 60
+  min_value: 40
+  morph_kernel: 5
+  validate_vlm_color: false
+  min_vlm_color_ratio: 0.02
+  fallback_to_color_on_vlm_mismatch: false
+  refine_vlm_with_sam: true
+
+grounded_sam:
+  grounding_model: "IDEA-Research/grounding-dino-tiny"
+  text_prompt: "upright transparent test tube with dark cap"
+  selection: "leftmost"
+  box_threshold: 0.20
+  text_threshold: 0.20
+  device: "auto"
+
+  sam_model: "facebook/sam-vit-base"
+  use_sam: true
+  refine_bbox_with_mask: true
+  min_box_area_px: 80
+  max_box_area_ratio: 0.25
+  min_mask_area_px: 50
+  cap_endpoint_rule: "topmost"
+  cap_dark_threshold: 80
+  cap_min_area_px: 10
+
+openrouter:
+  model: "google/gemini-3.5-flash"
+  timeout_s: 60.0
+  temperature: 0.0
+  jpeg_quality: 90
+  max_tokens: 1024
+  use_json_schema: true
+  require_parameters: true
+  retry_without_json_schema: true
+
+realsense:
+  # Leave null when only one RealSense is connected. Set to a camera serial
+  # string when multiple cameras are connected, e.g. "123456789012".
+  serial_number: 348522072761
+  # Stable profile verified on this machine.
+  # Increase only after confirming the device supports the color+depth pair.
+  width: 640
+  height: 480
+  fps: 30
+  visual_preset: 4
+  warmup_frames: 30
+  frame_timeout_ms: 20000
+  capture_retries: 5
+  # Set true, or run with --reset-realsense, when the camera was left in a bad
+  # USB/firmware state after a killed process or another app held the stream.
+  reset_on_start: false
+  reset_wait_s: 5.0
+
+depth:
+  strategy: "median"
+  position_anchor: "bbox"
+  anchor_radius_px: 12
+  inner_ratio: 0.7
+  min_depth_m: 0.05
+  max_depth_m: 6.0
+  min_samples: 20
+  fallback_min_samples: 5
+  max_expand_ratio: 2.5
+  expand_steps: 3
+
+calibration:
+  enabled: true
+  active_camera: "head"
+  file: "calibration/extrinsics.yaml"
+
+output:
+  json: true
+  result_json: "runs/results/{run_id}.json"
+  history_dir: "runs/history"
+  debug_image: "runs/latest_upright_panel.jpg"
+  debug_rgb_image: "runs/latest_upright_rgb.jpg"
+  debug_depth_image: "runs/latest_upright_depth.jpg"
+  vlm_response: "runs/latest_upright_vlm_response.json"
+  save_depth: null

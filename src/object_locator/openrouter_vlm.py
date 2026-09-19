@@ -4,6 +4,8 @@ import base64
 import json
 import os
 import re
+import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,10 @@ OPENROUTER_CHAT_COMPLETIONS_URL = "https://openrouter.ai/api/v1/chat/completions
 
 class OpenRouterError(RuntimeError):
     """Raised when the OpenRouter request or response cannot be used."""
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class VLMResponseParseError(OpenRouterError):
@@ -149,17 +155,19 @@ class OpenRouterVLMClient:
         max_tokens: int = 1024,
         retry_without_json_schema: bool = True,
         raw_response_path: str | None = None,
+        reasoning_effort: str | None = None,
     ) -> DetectionResult:
         height, width = image_bgr.shape[:2]
         image_url = _encode_bgr_as_data_url(image_bgr, jpeg_quality)
-        attempts = [(use_json_schema, "primary")]
-        if use_json_schema and retry_without_json_schema:
-            attempts.append((False, "retry_without_json_schema"))
+        if reasoning_effort not in (None, "minimal", "low", "medium", "high"):
+            raise ValueError("reasoning_effort must be minimal/low/medium/high or null")
+        attempts = [(use_json_schema, "primary", max_tokens)]
+        length_retried = schema_retried = False
 
         raw_attempts: list[dict[str, Any]] = []
         parse_errors: list[str] = []
 
-        for attempt_index, (attempt_json_schema, attempt_name) in enumerate(attempts, start=1):
+        for attempt_index, (attempt_json_schema, attempt_name, attempt_tokens) in enumerate(attempts, start=1):
             payload = self._build_payload(
                 target=target,
                 target_description=target_description,
@@ -168,8 +176,10 @@ class OpenRouterVLMClient:
                 height=height,
                 use_json_schema=attempt_json_schema,
                 temperature=temperature,
-                max_tokens=max_tokens,
+                max_tokens=attempt_tokens,
             )
+            if reasoning_effort is not None:
+                payload["reasoning"] = {"effort": reasoning_effort}
 
             data = self._post_payload(payload)
             content, finish_reason = _extract_message_content(data)
@@ -179,18 +189,33 @@ class OpenRouterVLMClient:
                     "name": attempt_name,
                     "model": self.model,
                     "use_json_schema": attempt_json_schema,
+                    "max_tokens": attempt_tokens,
+                    "reasoning_effort": reasoning_effort,
                     "finish_reason": finish_reason,
                     "content": content,
                     "usage": data.get("usage") if isinstance(data, dict) else None,
                 }
             )
+            _write_raw_response(raw_response_path, raw_attempts)
 
             try:
+                if finish_reason == "length":
+                    raise VLMResponseParseError("response truncated by output token limit")
                 parsed = _parse_json_content(content)
             except VLMResponseParseError as exc:
                 parse_errors.append(
                     f"{attempt_name}: {exc}; finish_reason={finish_reason or 'unknown'}"
                 )
+                if finish_reason == "length":
+                    retry_tokens = min(8192, max(4096, attempt_tokens * 2))
+                    if not length_retried and retry_tokens > attempt_tokens:
+                        length_retried = True
+                        attempts.append((attempt_json_schema, "retry_truncated_response", retry_tokens))
+                        print(f"[openrouter] truncated JSON; retry once with max_tokens={retry_tokens}, "
+                              f"json_schema={attempt_json_schema}, using the same image", file=sys.stderr, flush=True)
+                elif attempt_json_schema and retry_without_json_schema and not schema_retried:
+                    schema_retried = True
+                    attempts.append((False, "retry_without_json_schema", attempt_tokens))
                 continue
 
             _write_raw_response(raw_response_path, raw_attempts)
@@ -201,30 +226,46 @@ class OpenRouterVLMClient:
         raise OpenRouterError(
             "VLM did not return complete JSON after retry. "
             f"Details: {details}. "
-            "Try model='google/gemini-2.5-flash' or 'openai/gpt-4o-mini', "
-            "or set openrouter.use_json_schema=false in config.yaml."
+            "Check output/reasoning token budgets and model structured-output support; "
+            "no detection returned from incomplete content."
         )
 
     def _post_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
-        try:
-            response = requests.post(
-                self.endpoint,
-                headers=self._headers(),
-                json=payload,
-                timeout=self.timeout_s,
-            )
-        except requests.RequestException as exc:
-            raise OpenRouterError(f"OpenRouter request failed: {exc}") from exc
+        # Retry only transport failures for this already captured image. This
+        # never restarts camera capture, gripper commands or robot motion.
+        max_attempts = 3
+        for attempt in range(1, max_attempts + 1):
+            try:
+                response = requests.post(
+                    self.endpoint,
+                    headers=self._headers(),
+                    json=payload,
+                    timeout=self.timeout_s,
+                )
+                break
+            except requests.RequestException as exc:
+                transient = isinstance(exc, (requests.ConnectionError, requests.Timeout))
+                if isinstance(exc, requests.exceptions.SSLError):
+                    # Certificate/hostname errors must not be retried or bypassed.
+                    transient = "UNEXPECTED_EOF_WHILE_READING" in str(exc) or "SSLEOFError" in str(exc)
+                if not transient or attempt == max_attempts:
+                    raise OpenRouterError(f"OpenRouter request failed after {attempt} attempt(s): {exc}") from exc
+                delay = float(attempt)
+                print(f"[openrouter] transient {type(exc).__name__}; retry {attempt + 1}/{max_attempts} "
+                      f"in {delay:g}s using the same image", file=sys.stderr, flush=True)
+                time.sleep(delay)
 
         if response.status_code >= 400:
             if response.status_code == 401:
                 raise OpenRouterError(
                     "OpenRouter authentication failed with HTTP 401. "
                     "Check that OPENROUTER_API_KEY in .env is a real, current key "
-                    "and that your shell is not overriding it with another value."
+                    "and that your shell is not overriding it with another value.",
+                    status_code=401,
                 )
             raise OpenRouterError(
-                f"OpenRouter returned HTTP {response.status_code}: {response.text[:1000]}"
+                f"OpenRouter returned HTTP {response.status_code}: {response.text[:1000]}",
+                status_code=response.status_code,
             )
 
         try:
@@ -284,6 +325,7 @@ class OpenRouterVLMClient:
             "The direction tail_px -> head_px is the bottle pointing direction. "
             "If object-axis orientation is not meaningful or not visible, set both keypoints to {\"x\": 0, \"y\": 0}. "
             "If the object is not visible, set found=false, confidence=0, and y1/x1/y2/x2 to 0. "
+            "Keep label and notes short (at most 80 characters each). "
             "Return exactly one complete JSON object. Do not include markdown, explanation, or trailing text."
         )
         payload: dict[str, Any] = {

@@ -9,6 +9,12 @@ from object_locator.config import DEFAULT_MODEL, config_from_dict, load_config  
 
 
 class ConfigTests(unittest.TestCase):
+    def test_reasoning_effort_is_optional_and_validated(self):
+        self.assertIsNone(config_from_dict({}).openrouter.reasoning_effort)
+        self.assertEqual(config_from_dict({'openrouter': {'reasoning_effort': 'low'}}).openrouter.reasoning_effort, 'low')
+        with self.assertRaises(ValueError):
+            config_from_dict({'openrouter': {'reasoning_effort': True}})
+
     def test_default_config_when_file_missing(self):
         config = load_config("/tmp/object-locator-missing-config.yaml")
         self.assertEqual(config.openrouter.model, DEFAULT_MODEL)

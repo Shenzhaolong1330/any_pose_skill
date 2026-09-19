@@ -58,11 +58,37 @@ class OpenRouterVLMTests(unittest.TestCase):
                 np.zeros((32, 32, 3), dtype=np.uint8),
                 "cube",
                 retry_without_json_schema=True,
+                max_tokens=4096,
+                reasoning_effort="low",
             )
 
         self.assertEqual(post.call_count, 2)
         self.assertTrue(detection.found)
         self.assertEqual(detection.label, "cube")
+        first, second = [call.args[0] for call in post.call_args_list]
+        self.assertEqual(first['max_tokens'], 4096)
+        self.assertEqual(second['max_tokens'], 8192)
+        self.assertEqual(second['response_format'], first['response_format'])
+        self.assertEqual(second['messages'], first['messages'])
+        self.assertEqual(second['reasoning'], {'effort': 'low'})
+
+    def test_repeated_truncation_stops_without_unstructured_fallback(self):
+        client = OpenRouterVLMClient(api_key='sk-or-test-key', model='test')
+        response = {'choices': [{'finish_reason': 'length', 'message': {'content': '{"found":false}'}}]}
+        with patch.object(client, '_post_payload', return_value=response) as post:
+            with self.assertRaisesRegex(OpenRouterError, 'finish_reason=length'):
+                client.detect_object(np.zeros((32,32,3), dtype=np.uint8), 'cap', max_tokens=4096)
+        self.assertEqual(post.call_count, 2)
+        self.assertTrue(all('response_format' in c.args[0] for c in post.call_args_list))
+
+    def test_non_truncated_parse_failure_still_has_schema_fallback(self):
+        client = OpenRouterVLMClient(api_key='sk-or-test-key', model='test')
+        response = {'choices': [{'finish_reason': 'stop', 'message': {'content': 'invalid JSON'}}]}
+        with patch.object(client, '_post_payload', return_value=response) as post:
+            with self.assertRaises(OpenRouterError):
+                client.detect_object(np.zeros((32,32,3), dtype=np.uint8), 'cap')
+        self.assertEqual(post.call_count, 2)
+        self.assertNotIn('response_format', post.call_args_list[1].args[0])
 
     def test_accepts_list_bbox_and_missing_found_fields(self):
         client = OpenRouterVLMClient(

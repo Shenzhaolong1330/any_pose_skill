@@ -6,6 +6,7 @@ import time
 import numpy as np
 
 from .models import CameraIntrinsics
+from .realsense_session import CameraLease, CameraInUseError, CameraResetCooldownError
 
 
 @dataclass(frozen=True)
@@ -85,7 +86,7 @@ class RealSenseCamera:
         self.width = width
         self.height = height
         self.fps = fps
-        self.serial_number = serial_number
+        self.serial_number = str(serial_number) if serial_number else None
         self.visual_preset = visual_preset
         self.reset_on_start = reset_on_start
         self.reset_wait_s = reset_wait_s
@@ -93,6 +94,7 @@ class RealSenseCamera:
         self.profile = None
         self.depth_scale = None
         self.started = False
+        self._lease = None
 
     def _make_pipeline_objects(self) -> None:
         rs = self.rs
@@ -110,10 +112,28 @@ class RealSenseCamera:
     def start(self) -> None:
         if self.started:
             return
+        if not self.serial_number:
+            devices = list_realsense_devices()
+            if len(devices) != 1 or not devices[0].serial_number:
+                raise RuntimeError("Specify RealSense serial_number when zero or multiple cameras are connected")
+            self.serial_number = devices[0].serial_number
+        self._lease = CameraLease(self.serial_number)
+        self._lease.acquire()  # Busy is not a USB failure and must never reset the owner.
+        try:
+            if self.pipeline is None:
+                self._make_pipeline_objects()
+            if self.reset_on_start:
+                self._hardware_reset()
+                self._make_pipeline_objects()
+            self._start_stream()
+        except BaseException:
+            self.pipeline = self.config = self.align = None
+            self._lease.release()
+            self._lease = None
+            raise
+
+    def _start_stream(self) -> None:
         rs = self.rs
-        if self.reset_on_start:
-            self._hardware_reset()
-            self._make_pipeline_objects()
         if self.serial_number:
             self.config.enable_device(self.serial_number)
         self.config.enable_stream(
@@ -122,20 +142,49 @@ class RealSenseCamera:
         self.config.enable_stream(
             rs.stream.color, self.width, self.height, rs.format.bgr8, self.fps
         )
-        self.profile = self.pipeline.start(self.config)
-        depth_sensor = self.profile.get_device().first_depth_sensor()
-        self._apply_depth_options(depth_sensor)
-        self.depth_scale = float(depth_sensor.get_depth_scale())
-        self.started = True
-
-    def stop(self) -> None:
-        if self.started:
+        try:
+            # Configure the selected device before streaming. Updating the D435i
+            # preset after pipeline.start issued get_xu while frames were active
+            # and produced EBUSY on repeated capture sessions.
+            if self.visual_preset is not None:
+                resolved = self.config.resolve(rs.pipeline_wrapper(self.pipeline))
+                self._apply_depth_options(resolved.get_device().first_depth_sensor())
+            self.profile = self.pipeline.start(self.config)
+            self.started = True
+            depth_sensor = self.profile.get_device().first_depth_sensor()
+            self.depth_scale = float(depth_sensor.get_depth_scale())
+        except BaseException:
+            # __exit__ is not called when __enter__/start fails. Also attempt
+            # cleanup if pipeline.start itself partially opened the device.
             try:
                 self.pipeline.stop()
-            except RuntimeError:
-                pass
-            finally:
-                self.started = False
+            except RuntimeError as cleanup_error:
+                if self.started:
+                    self.started = False
+                    self.profile = None
+                    self.depth_scale = None
+                    raise RuntimeError(
+                        "Failed to release RealSense pipeline after initialization error; "
+                        "automatic reopen cancelled"
+                    ) from cleanup_error
+            self.started = False
+            self.profile = None
+            self.depth_scale = None
+            raise
+
+    def stop(self) -> None:
+        try:
+            if self.started:
+                self.pipeline.stop()
+        except RuntimeError as exc:
+            raise RuntimeError(f"Failed to release RealSense pipeline; automatic reopen cancelled: {exc}") from exc
+        finally:
+            self.started = False
+            self.profile = self.depth_scale = None
+            self.pipeline = self.config = self.align = None
+            if self._lease is not None:
+                self._lease.release()
+                self._lease = None
 
     def warmup(self, frames: int = 30, *, timeout_ms: int = 15000, retries: int = 3) -> None:
         for _ in range(max(0, frames)):
@@ -183,6 +232,9 @@ class RealSenseCamera:
                 return self.pipeline.wait_for_frames(timeout_ms)
             except RuntimeError as exc:
                 last_error = exc
+                message = str(exc).lower()
+                if not ("frame" in message and ("arriv" in message or "timeout" in message)):
+                    raise  # UVC/device/configuration faults are not dropped frames.
                 if attempt < retries:
                     time.sleep(0.25)
         raise RuntimeError(
@@ -196,11 +248,17 @@ class RealSenseCamera:
         option = self.rs.option.visual_preset
         if not depth_sensor.supports(option):
             raise RuntimeError("RealSense depth sensor does not support visual_preset")
-        depth_sensor.set_option(option, float(self.visual_preset))
+        desired = float(self.visual_preset)
+        # Avoid a redundant UVC SET_CUR on every short-lived capture process.
+        if float(depth_sensor.get_option(option)) != desired:
+            depth_sensor.set_option(option, desired)
 
     def _hardware_reset(self) -> None:
+        if self._lease is None:
+            raise RuntimeError("RealSense reset requires exclusive camera ownership")
         device = self._find_reset_device()
         serial = _device_info(device, self.rs.camera_info.serial_number)
+        self._lease.before_reset()
         try:
             device.hardware_reset()
         except RuntimeError as exc:
@@ -211,18 +269,14 @@ class RealSenseCamera:
         if wait_s <= 0:
             return
 
-        # D435i disappears from USB briefly after hardware_reset(). Give it time
-        # to reconnect before creating a fresh pipeline.
-        time.sleep(min(1.0, wait_s))
-        if not serial:
-            time.sleep(max(0.0, wait_s - 1.0))
-            return
-
-        deadline = time.monotonic() + max(0.0, wait_s - 1.0)
-        while time.monotonic() < deadline:
-            if self._serial_is_present(serial):
-                return
-            time.sleep(0.25)
+        # Enumeration can return before UVC controls are ready. Honour the full
+        # configured settling interval, even if the serial reappears immediately.
+        time.sleep(wait_s)
+        if serial and not self._serial_is_present(serial):
+            raise RuntimeError(
+                f"RealSense serial_number={serial} did not reappear after "
+                f"hardware reset and {wait_s}s wait"
+            )
 
     def _find_reset_device(self):
         devices = list(self.rs.context().query_devices())

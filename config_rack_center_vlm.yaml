@@ -40,7 +40,7 @@ openrouter:
   timeout_s: 60.0
   temperature: 0.0
   jpeg_quality: 90
-  max_tokens: 1024
+  max_tokens: 2048
   use_json_schema: true
   require_parameters: true
   retry_without_json_schema: true

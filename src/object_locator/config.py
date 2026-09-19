@@ -27,6 +27,7 @@ class OpenRouterConfig:
     use_json_schema: bool = True
     require_parameters: bool = False
     retry_without_json_schema: bool = True
+    reasoning_effort: str | None = None
 
 
 @dataclass(frozen=True)
@@ -140,6 +141,8 @@ def config_from_dict(raw: dict[str, Any]) -> AppConfig:
     detector = _section(raw, "detector")
     grounded_sam = _section(raw, "grounded_sam")
     openrouter = _section(raw, "openrouter")
+    if openrouter.get("reasoning_effort") not in (None, "minimal", "low", "medium", "high"):
+        raise ValueError("openrouter.reasoning_effort must be minimal/low/medium/high or null")
     realsense = _section(raw, "realsense")
     depth = _section(raw, "depth")
     calibration = _section(raw, "calibration")
@@ -193,6 +196,7 @@ def config_from_dict(raw: dict[str, Any]) -> AppConfig:
             use_json_schema=bool(openrouter.get("use_json_schema", True)),
             require_parameters=bool(openrouter.get("require_parameters", False)),
             retry_without_json_schema=bool(openrouter.get("retry_without_json_schema", True)),
+            reasoning_effort=openrouter.get("reasoning_effort"),
         ),
         realsense=RealSenseConfig(
             serial_number=_optional_str(realsense.get("serial_number")),

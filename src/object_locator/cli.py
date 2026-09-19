@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 
 import cv2
 
@@ -35,7 +36,15 @@ from .transforms import points_base_from_calibration, position_base_from_calibra
 from .visualization import draw_debug_panel, draw_depth_detection, draw_detection
 
 
+def _terminate_capture_worker(signum, _frame):
+    # Let camera context managers close the stream before the parent retries.
+    # A native SDK call that never returns is still bounded by the parent's kill.
+    raise SystemExit(128 + signum)
+
+
 def main() -> int:
+    if os.environ.get("OBJECT_LOCATOR_CAPTURE_WORKER") == "1":
+        signal.signal(signal.SIGTERM, _terminate_capture_worker)
     _load_dotenv()
     args = _parse_args()
 
@@ -385,6 +394,7 @@ def _merge_args_with_config(args: argparse.Namespace, config) -> dict:
         "temperature": _coalesce(args.temperature, config.openrouter.temperature),
         "jpeg_quality": _coalesce(args.jpeg_quality, config.openrouter.jpeg_quality),
         "max_tokens": _coalesce(args.max_tokens, config.openrouter.max_tokens),
+        "reasoning_effort": config.openrouter.reasoning_effort,
         "use_json_schema": config.openrouter.use_json_schema and not args.no_json_schema,
         "require_parameters": (
             config.openrouter.require_parameters
@@ -733,6 +743,7 @@ def _detect_object(color_bgr, runtime: dict):
         use_json_schema=runtime["use_json_schema"],
         temperature=runtime["temperature"],
         max_tokens=runtime["max_tokens"],
+        reasoning_effort=runtime.get("reasoning_effort"),
         retry_without_json_schema=runtime["retry_without_json_schema"],
         raw_response_path=runtime["vlm_response"],
     )
