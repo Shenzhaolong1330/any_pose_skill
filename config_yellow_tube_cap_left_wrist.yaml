@@ -50,7 +50,7 @@ realsense:
   serial_number: 347622074336
   width: 640
   height: 480
-  fps: 30
+  fps: 15
   visual_preset: 4
   warmup_frames: 30
   frame_timeout_ms: 20000
